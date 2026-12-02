@@ -1,0 +1,189 @@
+{
+  "experiment": "exp2b_guard",
+  "note_single_seed": "Experiment 2 (exp2_fleurs_r32_a16) was trained once with a single random seed (seed=42); reported gains on fleurs_test and mls_test_500 reflect that single training run.",
+  "guard_config": {
+    "transformers_version": "4.57.6",
+    "temperatures": [
+      0.0,
+      0.2,
+      0.4,
+      0.6,
+      0.8,
+      1.0
+    ],
+    "compression_ratio_threshold": 1.35,
+    "logprob_threshold": -1.0,
+    "return_timestamps": false,
+    "num_beams": 1,
+    "max_new_tokens": 225,
+    "seed": 42
+  },
+  "quote_loop_regex": "(?:[\"\\u201e\\u201c\\u201d\\u00bb\\u00ab\\'\\u2018\\u2019]\\s*){6,}",
+  "splits": {
+    "fleurs_test": {
+      "num_samples": 841,
+      "num_reference_words": 17843,
+      "greedy": {
+        "baseline": {
+          "source": "results/baseline_fleurs_test_metrics.json",
+          "norm_wer_pct": 9.78,
+          "whisper_basic_norm_wer_pct": 11.74,
+          "raw_wer_pct": 14.42,
+          "substitutions": 1339,
+          "deletions": 187,
+          "insertions": 219,
+          "quote_loop_count": 0,
+          "fallback_count": 0
+        },
+        "exp2_fleurs_r32_a16": {
+          "source": "results/exp2_fleurs_r32_a16_fleurs_test_metrics.json",
+          "norm_wer_pct": 9.4,
+          "whisper_basic_norm_wer_pct": 11.04,
+          "raw_wer_pct": 13.67,
+          "substitutions": 1293,
+          "deletions": 203,
+          "insertions": 182,
+          "quote_loop_count": 1,
+          "fallback_count": 0
+        },
+        "delta_exp2_vs_baseline": {
+          "norm_wer_pp": -0.38,
+          "substitutions": -46,
+          "deletions": 16,
+          "insertions": -37
+        },
+        "per_sentence_exp2_vs_baseline": {
+          "total": 841,
+          "better": 172,
+          "worse": 126,
+          "tied": 543
+        }
+      },
+      "guarded": {
+        "baseline_guard": {
+          "source": "results/baseline_guard_fleurs_test_metrics.json",
+          "norm_wer_pct": 9.78,
+          "whisper_basic_norm_wer_pct": 11.74,
+          "raw_wer_pct": 14.42,
+          "substitutions": 1339,
+          "deletions": 187,
+          "insertions": 219,
+          "quote_loop_count": 0,
+          "fallback_count": 0,
+          "fallback_rate_pct": 0.0
+        },
+        "exp2_fleurs_r32_a16_guard": {
+          "source": "results/exp2_fleurs_r32_a16_guard_fleurs_test_metrics.json",
+          "norm_wer_pct": 9.31,
+          "whisper_basic_norm_wer_pct": 10.94,
+          "raw_wer_pct": 13.6,
+          "substitutions": 1293,
+          "deletions": 187,
+          "insertions": 182,
+          "quote_loop_count": 0,
+          "fallback_count": 1,
+          "fallback_rate_pct": 0.12
+        },
+        "delta_exp2_vs_baseline": {
+          "norm_wer_pp": -0.47,
+          "substitutions": -46,
+          "deletions": 0,
+          "insertions": -37
+        },
+        "per_sentence_exp2_vs_baseline": {
+          "total": 841,
+          "better": 172,
+          "worse": 125,
+          "tied": 544
+        },
+        "greedy_parity_non_fallback": {
+          "baseline_identical_predictions": "841/841",
+          "exp2_non_fallback_identical_predictions": "840/840"
+        }
+      }
+    },
+    "mls_test_500": {
+      "num_samples": 500,
+      "num_reference_words": 17850,
+      "greedy": {
+        "baseline": {
+          "source": "results/baseline_mls_test_500_metrics.json",
+          "norm_wer_pct": 11.8,
+          "whisper_basic_norm_wer_pct": 11.84,
+          "raw_wer_pct": 43.91,
+          "substitutions": 1595,
+          "deletions": 271,
+          "insertions": 241,
+          "quote_loop_count": 0,
+          "fallback_count": 0
+        },
+        "exp2_fleurs_r32_a16": {
+          "source": "results/exp2_fleurs_r32_a16_mls_test_500_metrics.json",
+          "norm_wer_pct": 13.24,
+          "whisper_basic_norm_wer_pct": 13.81,
+          "raw_wer_pct": 48.26,
+          "substitutions": 1602,
+          "deletions": 530,
+          "insertions": 231,
+          "quote_loop_count": 15,
+          "fallback_count": 0
+        },
+        "delta_exp2_vs_baseline": {
+          "norm_wer_pp": 1.44,
+          "substitutions": 7,
+          "deletions": 259,
+          "insertions": -10
+        },
+        "per_sentence_exp2_vs_baseline": {
+          "total": 500,
+          "better": 113,
+          "worse": 139,
+          "tied": 248
+        }
+      },
+      "guarded": {
+        "baseline_guard": {
+          "source": "results/baseline_guard_mls_test_500_metrics.json",
+          "norm_wer_pct": 11.8,
+          "whisper_basic_norm_wer_pct": 11.84,
+          "raw_wer_pct": 43.91,
+          "substitutions": 1595,
+          "deletions": 271,
+          "insertions": 241,
+          "quote_loop_count": 0,
+          "fallback_count": 0,
+          "fallback_rate_pct": 0.0
+        },
+        "exp2_fleurs_r32_a16_guard": {
+          "source": "results/exp2_fleurs_r32_a16_guard_mls_test_500_metrics.json",
+          "norm_wer_pct": 11.68,
+          "whisper_basic_norm_wer_pct": 12.25,
+          "raw_wer_pct": 44.68,
+          "substitutions": 1621,
+          "deletions": 227,
+          "insertions": 236,
+          "quote_loop_count": 2,
+          "fallback_count": 16,
+          "fallback_rate_pct": 3.2
+        },
+        "delta_exp2_vs_baseline": {
+          "norm_wer_pp": -0.12,
+          "substitutions": 26,
+          "deletions": -44,
+          "insertions": -5
+        },
+        "per_sentence_exp2_vs_baseline": {
+          "total": 500,
+          "better": 118,
+          "worse": 131,
+          "tied": 251
+        },
+        "greedy_parity_non_fallback": {
+          "baseline_identical_predictions": "500/500",
+          "exp2_non_fallback_identical_predictions": "484/484"
+        }
+      }
+    }
+  },
+  "beats_baseline_on_both_under_guard": true
+}

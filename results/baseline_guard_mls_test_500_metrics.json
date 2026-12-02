@@ -1,0 +1,42 @@
+{
+  "dataset": "mls_test_500",
+  "dataset_path": "D:\\Cloud_FineTuning_work\\data\\mls_test_500",
+  "decoding_mode": "temperature_fallback_guard",
+  "repetition_guard": true,
+  "guard_config": {
+    "temperatures": [
+      0.0,
+      0.2,
+      0.4,
+      0.6,
+      0.8,
+      1.0
+    ],
+    "compression_ratio_threshold": 1.35,
+    "logprob_threshold": -1.0,
+    "seed": 42
+  },
+  "num_samples": 500,
+  "skipped_empty_refs": 0,
+  "total_audio_hours": 2.089,
+  "eval_time_sec": 96.82,
+  "real_time_factor": 0.0129,
+  "peak_vram_mb": 1813.6,
+  "norm_wer": 0.118039,
+  "norm_wer_pct": 11.8,
+  "norm_substitutions": 1595,
+  "norm_deletions": 271,
+  "norm_insertions": 241,
+  "norm_ref_words": 17850,
+  "whisper_basic_norm_wer_pct": 11.84,
+  "raw_wer": 0.439146,
+  "raw_wer_pct": 43.91,
+  "fallback_count": 0,
+  "fallback_rate_pct": 0.0,
+  "quote_loop_count": 0,
+  "tag": "baseline_guard",
+  "base_model": "openai/whisper-small",
+  "adapter_path": null,
+  "total_params": 241734912,
+  "trainable_params": 0
+}

@@ -1,0 +1,43 @@
+{
+  "dataset": "mls_test_500",
+  "dataset_path": "D:\\Cloud_FineTuning_work\\data\\mls_test_500",
+  "decoding_mode": "temperature_fallback_guard",
+  "repetition_guard": true,
+  "guard_config": {
+    "temperatures": [
+      0.0,
+      0.2,
+      0.4,
+      0.6,
+      0.8,
+      1.0
+    ],
+    "compression_ratio_threshold": 1.35,
+    "logprob_threshold": -1.0,
+    "seed": 42
+  },
+  "num_samples": 500,
+  "skipped_empty_refs": 0,
+  "total_audio_hours": 2.089,
+  "eval_time_sec": 187.66,
+  "real_time_factor": 0.025,
+  "peak_vram_mb": 2268.8,
+  "norm_wer": 0.116751,
+  "norm_wer_pct": 11.68,
+  "norm_substitutions": 1621,
+  "norm_deletions": 227,
+  "norm_insertions": 236,
+  "norm_ref_words": 17850,
+  "whisper_basic_norm_wer_pct": 12.25,
+  "raw_wer": 0.446823,
+  "raw_wer_pct": 44.68,
+  "fallback_count": 16,
+  "fallback_rate_pct": 3.2,
+  "quote_loop_count": 2,
+  "tag": "exp2_fleurs_r32_a16_guard",
+  "base_model": "openai/whisper-small",
+  "adapter_path": "D:\\Cloud_FineTuning_work\\checkpoints\\exp2_fleurs_r32_a16\\best_adapter",
+  "total_params": 241734912,
+  "trainable_params": 0,
+  "peft_total_params": 245273856
+}
