@@ -98,7 +98,7 @@ Total Phase 2 GPU training wall time across alpha checks (18.68 min) + main run 
 
 ### Honest Analysis of Findings
 1. **Why validation loss fell 48% (`0.532 -> 0.278`) while normalized WER increased**:
-   - **German capitalization & BPE subword shift**: In German, every noun is capitalized (`Weltall`, `Diener`, `Entdeckung`). Pretrained `whisper-small` learned German nouns as single capitalized BPE tokens over 680,000 hours of cased transcripts. MLS German reference transcripts are 100% lowercase and unpunctuated, so fine-tuning spent most of its update capacity suppressing capitals and punctuation (dropping MLS raw WER from `43.91% -> 13.92%`), pushing the decoder onto sparser lowercase German subword sequences and causing phonetic spelling slips (e.g., `"Weltalls auf"` -> `"weltals alf"`, `"verrät"` -> `"frede"`).
+   - **German capitalization & BPE subword shift**: In German, every noun is capitalized (`Weltall`, `Diener`, `Entdeckung`). Pretrained `whisper-small` learned German nouns predominantly as single capitalized BPE tokens over 680,000 hours of weakly supervised speech (where heuristics filtered out likely machine-generated transcripts, including all-lowercase and all-uppercase ones). MLS German reference transcripts are 100% lowercase and unpunctuated, so fine-tuning spent most of its update capacity suppressing capitals and punctuation (dropping MLS raw WER from `43.91% -> 13.92%`), pushing the decoder onto sparser lowercase German subword sequences and causing phonetic spelling slips (e.g., `"Weltalls auf"` -> `"weltals alf"`, `"verrät"` -> `"frede"`).
    - **Already-strong baseline vs. 16-narrator training subset**: `whisper-small` already achieves strong German WER out of the box (9.78% FLEURS, 11.80% MLS). Fine-tuning on 24.79 h from 16 LibriVox narrators could not surpass Whisper's broad German pretraining when evaluated on 30 disjoint MLS test speakers and diverse FLEURS speakers.
 2. **Catastrophic forgetting observed and partially mitigated by lower rank**:
    - On out-of-domain FLEURS, `lora_r32_a16` degraded normalized WER by **+4.39 pp** (`9.78% -> 14.17%`) and raw WER from `14.42% -> 47.60%`.
@@ -256,15 +256,56 @@ Sources: [`results/exp2_fleurs_r32_a16_summary.json`](results/exp2_fleurs_r32_a1
   - **Exp 1 `lora_r8_a4` (lowercase MLS)**: `0.836` (cased) vs. `0.691` (lowercase).
   - **Exp 2 `exp2_fleurs_r32_a16` (cased FLEURS)**: **`0.497`** (cased, `-0.154` nats/word better than base) vs. **`1.721`** (lowercase).
 
-### Analysis of Results (Including Why Out-of-Domain MLS Regressed)
-1. **Hypothesis confirmed**: Keeping training labels in Whisper's native cased+punctuated German style completely reversed the Experiment 1 failure on FLEURS. Instead of degrading FLEURS normalized WER by `+4.39 pp` (`9.78% -> 14.17%`), the identical LoRA architecture and hyperparameters improved FLEURS normalized WER to **`9.40%`** (`-0.38 pp`, `172` sentences better vs. `126` worse), reduced substitutions by `46` (`1339 -> 1293`) and insertions by `37` (`219 -> 182`), and improved cased teacher-forced NLL/word from `0.651 -> 0.497`. Even on out-of-domain MLS, `exp2_fleurs_r32_a16` (`13.24%`) outperformed both Experiment 1 adapters (`13.73%` / `13.79%`) that were trained *in-domain* on MLS!
-2. **Root cause of the `+1.44 pp` out-of-domain regression on `mls_test_500` (greedy quote-repetition loops, NOT spelling forgetting)**:
-   - Unlike Experiment 1 (where MLS substitutions jumped `+314`: `1595 -> 1909`), Experiment 2 left MLS substitutions essentially unchanged (`1595 -> 1602`, `+7`) and lowered insertions (`241 -> 231`, `-10`).
-   - Instead, **100% of the net error increase came from deletions (`271 -> 530`, `+259`)**, caused by **15 of 500 MLS utterances** (and **1 of 841 FLEURS utterances**, `fleurs_1982_447`, accounting for all `+16` FLEURS deletions) getting stuck in greedy-decoding quotation-mark repetition loops (`""""...` or `„ „ “ “...`) until `max_new_tokens=225` truncated the transcription (`0` such loops occurred in the baseline).
-   - `fleurs_train` mixes German typographic quotes (`„`: 180 clips, `“`: 165 clips) with ASCII quotes (`"`: 84 clips); under greedy decoding (`num_beams=1`, no repetition penalty or compression-ratio fallback), the adapter occasionally self-loops on literary dialogue in MLS audiobooks.
-   - Diagnostic cross-check (not used to alter official scores): excluding those 15 quote-loop utterances, the remaining 485 MLS clips score `11.66%` vs. `11.81%` baseline (`S=1573 vs. 1549`, `D=220 vs. 265`, `I=225 vs. 229`), and excluding the 1 loop clip on FLEURS yields `9.32%` vs. `9.79%`. This confirms cased LoRA preserved German orthographic knowledge cleanly and identifies decoding-time repetition handling (e.g., `no_repeat_ngram_size` or Whisper's compression-ratio fallback) as the exact fix for future inference.
+### Analysis of Results (Including Why Out-of-Domain MLS Regressed Under Greedy Decoding)
+1. **Partial confirmation of the style hypothesis**: Keeping training labels in cased+punctuated German removed the spelling degradation observed in Experiment 1 (out-of-domain MLS substitutions stayed nearly flat at `1595 -> 1602`, compared to `+314` in Exp 1) and improved FLEURS normalized WER slightly (`9.78% -> 9.40%`, `-0.38 pp`, `172` sentences better vs. `126` worse, single training run `seed=42`), reducing FLEURS substitutions by `46` (`1339 -> 1293`) and insertions by `37` (`219 -> 182`), while lowering cased teacher-forced NLL/word from `0.651` to `0.497`. Under greedy decoding, however, out-of-domain MLS normalized WER was still worse than the baseline (`13.24%` vs. `11.80%`, `+1.44 pp`), though lower than both Experiment 1 adapters (`13.73%` / `13.79%`).
+2. **Leading hypothesis for the `+1.44 pp` out-of-domain regression on `mls_test_500` (greedy quote-repetition loops)**:
+   - Unlike Experiment 1 (where MLS substitutions jumped `+314`: `1595 -> 1909`), Experiment 2 left MLS substitutions essentially flat (`1595 -> 1602`, `+7`) and lowered insertions (`241 -> 231`, `-10`).
+   - The net error increase came from deletions (`271 -> 530`, `+259`), concentrated in **15 of 500 MLS utterances** (and **1 of 841 FLEURS utterances**, `fleurs_1982_447`, matching the `+16` FLEURS deletions) that entered greedy-decoding quotation-mark repetition loops (`""""...` or `„ „ “ “...`) until `max_new_tokens=225` truncated the output (`0` such loops occurred in the baseline).
+   - `fleurs_train` mixes German typographic quotes (`„`: 180 clips, `“`: 165 clips) with ASCII quotes (`"`: 84 clips); under greedy decoding (`num_beams=1`, no repetition guard), the adapter occasionally self-looped on literary dialogue in MLS audiobooks.
+   - Diagnostic cross-check (not used as an official score; tested fairly under a shared decoding guard in Experiment 2b below): excluding those 15 quote-loop utterances, the remaining 485 MLS clips scored `11.66%` vs. `11.81%` baseline (`S=1573 vs. 1549`, `D=220 vs. 265`, `I=225 vs. 229`), and excluding the 1 loop clip on FLEURS yielded `9.32%` vs. `9.79%`.
 
-### Decision: Do Not Run AWS Deployment for Experiment 2
+### Decision: Do Not Run AWS Deployment for Experiment 2 (Greedy Decoding)
 - **Options considered**: (a) Deploy `exp2_fleurs_r32_a16` to AWS SageMaker Serverless anyway; (b) Skip AWS deployment.
 - **Choice**: Option (b).
-- **Reason**: The deployment gate requires beating the baseline on **both** test sets. Experiment 2 beat the baseline on `fleurs_test` (`9.40%` vs. `9.78%`) but did not beat the baseline on `mls_test_500` (`13.24%` vs. `11.80%`). No AWS calls were made and no cloud resources were created or modified.
+- **Reason**: The deployment gate requires beating the baseline on **both** test sets. Under greedy decoding, Experiment 2 beat the baseline on `fleurs_test` (`9.40%` vs. `9.78%`) but did not beat the baseline on `mls_test_500` (`13.24%` vs. `11.80%`). No AWS calls were made and no cloud resources were created or modified.
+
+## 2026-12-02 — Experiment 2b: Guarded Decoding Re-Evaluation (Baseline vs. Experiment 2)
+
+### Inspection of `transformers==4.57.6` Whisper Generation & Decisions
+- Checked `WhisperForConditionalGeneration.generate` in `D:\Cloud_FineTuning_work\.venv\Lib\site-packages\transformers\models\whisper\generation_whisper.py` (lines 486–506, 669–1127, 1255–1299, 1970–1996):
+  - **Documented arguments & recommended values**:
+    - `temperature`: tuple of fallback temperatures, e.g. `(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)`.
+    - `compression_ratio_threshold`: docstring recommends `1.35` (lower than OpenAI's UTF-8 text threshold of `2.4` because `_retrieve_compression_ratio` runs `zlib.compress` on little-endian 3-byte token-ID arrays, `length = int(math.log2(vocab_size) / 8) + 1`).
+    - `logprob_threshold`: docstring recommends `-1.0`.
+  - **Short-form support (docstring vs. implementation)**: Although the docstring labels `compression_ratio_threshold` and `logprob_threshold` as *"Only relevant for long-form transcription"*, `generate()` unconditionally enters `self.generate_with_fallback(...)` even when `is_shortform=True` (`<= 3000` mel frames) and `return_timestamps=False` (the legacy warning helper `_maybe_warn_unused_inputs` is never called). At `temperature=0.0`, `generate_with_fallback` sets `do_sample=False` (identical to greedy decoding) and only re-runs clips that violate `compression_ratio_threshold` or `logprob_threshold` at higher temperatures.
+- **Decision: Guard mechanism (`Whisper temperature fallback` vs. `no_repeat_ngram_size`)**
+  - *Options considered*: (a) Whisper's documented temperature fallback (`temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)`, `compression_ratio_threshold=1.35`, `logprob_threshold=-1.0`, `return_timestamps=False`, `num_beams=1`, `seed=42`); (b) `no_repeat_ngram_size` hard n-gram blocking.
+  - *Choice*: Option (a), exposed as an opt-in `--repetition-guard` flag in `src/evaluate_asr.py` (default remains pure greedy decoding).
+  - *Reason*: Verified natively working on short-form clips in `transformers==4.57.6` on the first smoke test. Leaves every clip that passes at `temperature=0.0` bit-for-bit identical to greedy decoding, whereas `no_repeat_ngram_size` can alter valid repeated words on normal clips.
+  - *Rejected*: Option (b) (unnecessary because Option (a) works natively and preserves non-loop clips unchanged).
+- **Decision: Per-clip fallback logging**
+  - *Options considered*: (a) Post-hoc diff against greedy CSV only; (b) `FallbackTracker` wrapping `model._need_fallback` during each batch to record exact per-clip `fallback_triggered`, `final_temperature`, and `num_fallback_retries` while restoring the original method in a `finally` block.
+  - *Choice*: Option (b).
+  - *Reason*: Records exact fallback triggers directly from `generate_with_fallback`'s batch-reduction order even if a fallback happened to emit similar text, and isolates pure-Python state tracking for unit testing in `tests/test_core.py`.
+  - *Rejected*: Option (a) (cannot distinguish a clip whose fallback produced identical text or record final temperature/retry count).
+
+### Measured Results Under Identical Guarded Decoding (`results/exp2b_guard_summary.json`)
+Both models were evaluated on every clip of `mls_test_500` and `fleurs_test` with identical normalization and identical guard settings (`temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)`, `compression_ratio_threshold=1.35`, `logprob_threshold=-1.0`, `seed=42`). Single training seed note: `exp2_fleurs_r32_a16` comes from one training run (`seed=42`).
+
+| Test Set | Decoding | Model | Norm WER (%) | Whisper BasicNorm (%) | Raw WER (%) | S / D / I (Norm) | Per-Sentence vs. Same-Decoding Baseline (Better / Worse / Tied) | Fallbacks | Remaining Quote Loops (`6+` quotes) |
+| --- | --- | --- | ---: | ---: | ---: | --- | --- | ---: | ---: |
+| **FLEURS `de_de` test** (841) | Greedy | `baseline` | 9.78 | 11.74 | 14.42 | 1339 / 187 / 219 | — | 0 | 0 |
+| **FLEURS `de_de` test** (841) | Greedy | `exp2_fleurs_r32_a16` | 9.40 (-0.38 pp) | 11.04 | 13.67 | 1293 / 203 / 182 (-46 / +16 / -37) | 172 / 126 / 543 | 0 | 1 |
+| **FLEURS `de_de` test** (841) | Guarded | `baseline_guard` | 9.78 | 11.74 | 14.42 | 1339 / 187 / 219 | — | 0 / 841 (0.00%) | 0 |
+| **FLEURS `de_de` test** (841) | Guarded | **`exp2_fleurs_r32_a16_guard`** | **9.31** (-0.47 pp) | **10.94** | **13.60** | **1293 / 187 / 182** (-46 / 0 / -37) | **172 / 125 / 544** | 1 / 841 (0.12%) | 0 |
+| **MLS `test_500`** (500) | Greedy | `baseline` | 11.80 | 11.84 | 43.91 | 1595 / 271 / 241 | — | 0 | 0 |
+| **MLS `test_500`** (500) | Greedy | `exp2_fleurs_r32_a16` | 13.24 (+1.44 pp) | 13.81 | 48.26 | 1602 / 530 / 231 (+7 / +259 / -10) | 113 / 139 / 248 | 0 | 15 |
+| **MLS `test_500`** (500) | Guarded | `baseline_guard` | 11.80 | 11.84 | 43.91 | 1595 / 271 / 241 | — | 0 / 500 (0.00%) | 0 |
+| **MLS `test_500`** (500) | Guarded | **`exp2_fleurs_r32_a16_guard`** | **11.68** (-0.12 pp) | 12.25 | 44.68 | **1621 / 227 / 236** (+26 / -44 / -5) | 118 / 131 / 251 | 16 / 500 (3.20%) | 2 |
+
+Sources: [`results/baseline_guard_summary.json`](results/baseline_guard_summary.json), [`results/exp2_fleurs_r32_a16_guard_summary.json`](results/exp2_fleurs_r32_a16_guard_summary.json), [`results/exp2b_guard_summary.json`](results/exp2b_guard_summary.json).
+
+### Key Observations from Experiment 2b
+- **Exact parity on non-fallback clips**: `baseline_guard` matched greedy `baseline` on `500/500` MLS clips and `841/841` FLEURS clips (`0` fallbacks). `exp2_fleurs_r32_a16_guard` matched greedy `exp2_fleurs_r32_a16` on `484/484` non-fallback MLS clips and `840/840` non-fallback FLEURS clips.
+- **Fallback behavior**: On FLEURS, the single greedy quote-loop clip (`fleurs_1982_447`, greedy WER `1.0`) recovered at `t=0.2` to WER `0.0`, removing all `+16` extra deletions (`D: 203 -> 187`, matching baseline). On MLS, all `15` greedy quote-loop clips plus `1` short word-repetition clip (`4705_6814_000059`) triggered fallback (`16/500`). Deletions dropped from `530` to `227` (`-44` vs. baseline), while substitutions rose modestly (`1602 -> 1621`, `+26` vs. baseline). Two MLS clips (`7456_6660_000080` and `1262_869_000085`) still matched the `6+` quote-character regex with brief mid-sentence quote bursts, but both recovered the rest of the sentence cleanly (sample WER fell from `0.6111 -> 0.1111` and `0.6667 -> 0.0588`).
+- **Measured outcome vs. gate**: Under identical guarded decoding, `exp2_fleurs_r32_a16_guard` beats `baseline_guard` on both test sets (`9.31%` vs. `9.78%` on FLEURS, `-0.47 pp`; `11.68%` vs. `11.80%` on MLS, `-0.12 pp`, though MLS per-sentence counts remain `118 better / 131 worse / 251 tied` and Whisper BasicNorm WER is `12.25%` vs. `11.84%` due to punctuation/spacing differences). Because primary normalized WER beats the baseline on both splits, the Task 3 AWS deployment gate is met.
