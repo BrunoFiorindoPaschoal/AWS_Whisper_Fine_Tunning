@@ -1,0 +1,32 @@
+{
+  "run_name": "lora_r8_a4",
+  "base_model": "openai/whisper-small",
+  "lora_r": 8,
+  "lora_alpha": 4,
+  "lora_scaling": 0.5,
+  "lora_dropout": 0.05,
+  "target_modules": [
+    "q_proj",
+    "v_proj"
+  ],
+  "learning_rate": 0.0001,
+  "effective_batch_size": 16,
+  "max_steps": 750,
+  "seed": 42,
+  "train_samples": 6000,
+  "val_samples": 300,
+  "base_params": 241734912,
+  "trainable_params": 884736,
+  "total_params_with_lora": 242619648,
+  "trainable_pct": 0.3647,
+  "adapter_weights_mb": 3.39,
+  "base_model_fp32_mb": 922.15,
+  "base_model_fp16_mb": 461.07,
+  "train_time_sec": 2575.4,
+  "train_time_min": 42.92,
+  "peak_vram_mb": 2901.4,
+  "final_train_loss": 0.4052,
+  "best_metric": 12.02,
+  "best_checkpoint": "D:\\Cloud_FineTuning_work\\checkpoints\\lora_r8_a4\\checkpoint-150",
+  "best_adapter_dir": "D:\\Cloud_FineTuning_work\\checkpoints\\lora_r8_a4\\best_adapter"
+}
