@@ -56,14 +56,13 @@ During Whisper pretraining, Radford et al. (arXiv:2212.04356, Section 2.1 *Data 
 
 ## AWS Serverless Deployment Status & Verification
 
-- **Status**: **Deployed, tested live and torn down** on 2026-12-02 in `eu-north-1` (Stockholm), SageMaker Serverless, 3072 MB, max concurrency 1 (`results/aws_endpoint_test.json`).
-  - Endpoint creation: 274 s until `InService`.
-  - 3 FLEURS German clips (17.9 s, 8.4 s, 16.0 s of audio): **13.3 s** for the first (cold-start) request, **5.6 s** mean for the warm requests (5.0-5.7 s of that is model inference on CPU inside the container).
-  - `deploy/teardown.py` deleted endpoint, endpoint config, model and IAM role and verified 0 endpoints remain; only the private S3 bucket with `model.tar.gz` is kept.
-  - Four problems had to be solved on the way (region lock, serverless memory quota, inference script not picked up, response format); see the DEVLOG entry "Phase 3b".
-- **Local end-to-end packaging & CPU verification**:
-  - Merged `lora_r8_a4` into `openai/whisper-small` in FP16 and packaged `D:\Cloud_FineTuning_work\model.tar.gz` (**426.20 MB**) with `code/inference.py` and `code/requirements.txt`.
-  - Verified the exact SageMaker handler (`deploy/code/inference.py`) on CPU (`results/local_cpu_handler_test.json`): **6.48 s** model load, and **5.29 s / 2.93 s / 3.51 s** end-to-end transcription on 3 real German WAV clips (17.94 s, 8.40 s, 16.02 s).
+- **Status (Experiment 2b — `exp2_fleurs_r32_a16` + guarded decoding)**: **Deployed, tested live, and torn down** on 2026-12-02 in `eu-north-1` (Stockholm), SageMaker Serverless, 3072 MB, max concurrency 1 ([`results/exp2b_aws_endpoint_test.json`](results/exp2b_aws_endpoint_test.json)).
+  - Merged `exp2_fleurs_r32_a16` into `openai/whisper-small` in FP16 (`D:\Cloud_FineTuning_work\model.tar.gz`, **426.21 MB**) with the same temperature-fallback guard in [`deploy/code/inference.py`](deploy/code/inference.py).
+  - Local CPU verification ([`results/exp2b_local_cpu_handler_test.json`](results/exp2b_local_cpu_handler_test.json)): **0.74 s** model load, **4.51 s / 2.78 s / 3.57 s** end-to-end on the 3 FLEURS clips (17.94 s, 8.40 s, 16.02 s).
+  - Live AWS deployment: **122.8 s** until `InService` (reusing existing private S3 bucket).
+  - Live AWS inference on the same 3 FLEURS clips: **20.75 s** cold start (`12.74 s` container inference), **5.39 s** and **6.31 s** warm (**5.85 s** mean warm; `5.20 s` / `6.01 s` container inference), with transcripts identical to the local CPU test.
+  - `deploy/teardown.py` + `boto3` verification in `eu-north-1`: **0** endpoints, **0** endpoint configs, **0** models, IAM role `whisper-de-lora-sagemaker-role` gone (`NoSuchEntity`); only the private S3 bucket with `model.tar.gz` is kept.
+- **Earlier baseline deployment (Phase 3b — `lora_r8_a4`, greedy)**: **Deployed, tested live, and torn down** on 2026-12-02 in `eu-north-1` (`results/aws_endpoint_test.json`, `results/local_cpu_handler_test.json`): 274.3 s to `InService`, **13.28 s** cold start, **5.59 s** mean warm, 426.20 MB archive; four initial AWS issues (region lock, 3072 MB memory quota, custom script env vars, `bytearray`/response format) are documented in `DEVLOG.md` ("Phase 3b").
 - **SageMaker DLC (`sagemaker==2.257.7`)**, same image in every region, here for `eu-north-1`:
   `763104351884.dkr.ecr.eu-north-1.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-cpu-py312-ubuntu22.04`
 - **Estimated AWS Cost**: well under $0.01 per test run (serverless bills per ms of compute; the per-second rate scales with memory, so 3072 MB costs about half of the 6144 MB rate quoted in DEPLOY.md; $0.00/hr idle) + ~$0.011/month to store `model.tar.gz` (426 MB) in S3 Standard — fully covered by AWS Free Plan credits ($100–$200). See [`docs/DEPLOY.md`](docs/DEPLOY.md) for exact commands, pricing citations, teardown verification, and the Docker/Lambda/ECR fallback.
@@ -134,9 +133,9 @@ $py = "$work\.venv\Scripts\python.exe"
 & $py -m src.evaluate_asr --tag exp2_fleurs_r32_a16_guard --adapter-path "$work\checkpoints\exp2_fleurs_r32_a16\best_adapter" --repetition-guard --seed 42
 & $py -m src.plot_results --output results/wer_comparison_v3.png
 
-# 7. Merge, package model.tar.gz, and verify locally on CPU (then deploy on AWS via docs/DEPLOY.md)
-& $py deploy/merge_and_package.py --adapter-path "$work\checkpoints\lora_r8_a4\best_adapter"
-& $py deploy/test_endpoint.py --mode local
+# 7. Merge Exp 2 adapter, package model.tar.gz, and verify locally on CPU (then deploy on AWS via docs/DEPLOY.md)
+& $py deploy/merge_and_package.py --adapter-path "$work\checkpoints\exp2_fleurs_r32_a16\best_adapter"
+& $py deploy/test_endpoint.py --mode local --out-path results/exp2b_local_cpu_handler_test.json
 
 # 8. Run unit tests
 & $py -m pytest -v
@@ -150,7 +149,7 @@ $py = "$work\.venv\Scripts\python.exe"
 - `scripts/` — [`style_nll_check.py`](scripts/style_nll_check.py) (teacher-forced cased vs. lowercase NLL diagnostic)
 - `deploy/` — [`merge_and_package.py`](deploy/merge_and_package.py), [`deploy_serverless.py`](deploy/deploy_serverless.py), [`test_endpoint.py`](deploy/test_endpoint.py), [`teardown.py`](deploy/teardown.py), [`code/inference.py`](deploy/code/inference.py), [`code/requirements.txt`](deploy/code/requirements.txt)
 - `results/` — fixed sample ID manifests (`results/splits/`), JSON metrics, CSV predictions, error & NLL diagnostics, local/AWS handler reports, and PNG charts
-- `tests/` — [`test_core.py`](tests/test_core.py) (19 unit tests)
+- `tests/` — [`test_core.py`](tests/test_core.py) (24 unit tests)
 - `docs/` — [`LEARNING_NOTES.md`](docs/LEARNING_NOTES.md) and [`DEPLOY.md`](docs/DEPLOY.md)
 - [`DEVLOG.md`](DEVLOG.md) — chronological log of every decision, bug caught, and experiment result
 

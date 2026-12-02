@@ -1,0 +1,40 @@
+{
+  "mode": "aws_sagemaker_serverless",
+  "region": "eu-north-1",
+  "endpoint_name": "whisper-small-de-lora-serverless",
+  "memory_size_in_mb": 3072,
+  "cold_start_latency_ms": 20752.8,
+  "mean_warm_latency_ms": 5849.2,
+  "clips": [
+    {
+      "clip_index": 1,
+      "call_type": "cold_start",
+      "sample_id": "fleurs_2003_0",
+      "duration_sec": 17.94,
+      "reference": "Für die besten Aussichten auf Hongkong sollten Sie die Insel verlassen und zum gegenüberliegenden Ufer von Kowloon fahren.",
+      "prediction": "Für die besten Aussichten auf Hongkong sollten Sie die Insel verlassen und zum gegenüberliegenden Ufer von Kowloon fahren.",
+      "e2e_latency_ms": 20752.8,
+      "container_inference_ms": 12738.3
+    },
+    {
+      "clip_index": 2,
+      "call_type": "warm",
+      "sample_id": "fleurs_1796_5",
+      "duration_sec": 8.4,
+      "reference": "Dieses Sediment war nötig, um Sandbänke und Strände zu bilden, die als Lebensräume für Wildtiere dienten.",
+      "prediction": "Dieses Sediment war nötig, um Sandbänke und Schränke zu bilden, die als Lebensräume für Wildtiere dienten.",
+      "e2e_latency_ms": 5385.5,
+      "container_inference_ms": 5200.6
+    },
+    {
+      "clip_index": 3,
+      "call_type": "warm",
+      "sample_id": "fleurs_1678_13",
+      "duration_sec": 16.02,
+      "reference": "In seinem Artikel Die Rede des Präsidenten zeigte Oliver Sacks auf, wie Leute, die wegen eines Hirnschadens keine Sprache mehr verstehen können, trotzdem die Ehrlichkeit von Menschen richtig einschätzen können.",
+      "prediction": "In seinem Artikel „Die Rede des Präsidenten“ zeigte Oliver's Sex auf, wie Leute die Wegen eines Höhenschans keine Sprache mehr verstehen können, trotzdem die Ehrlichkeit von Menschen richtig einschätzen können.",
+      "e2e_latency_ms": 6313.0,
+      "container_inference_ms": 6013.4
+    }
+  ]
+}

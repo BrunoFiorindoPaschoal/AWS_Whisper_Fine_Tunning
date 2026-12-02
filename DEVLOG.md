@@ -309,3 +309,29 @@ Sources: [`results/baseline_guard_summary.json`](results/baseline_guard_summary.
 - **Exact parity on non-fallback clips**: `baseline_guard` matched greedy `baseline` on `500/500` MLS clips and `841/841` FLEURS clips (`0` fallbacks). `exp2_fleurs_r32_a16_guard` matched greedy `exp2_fleurs_r32_a16` on `484/484` non-fallback MLS clips and `840/840` non-fallback FLEURS clips.
 - **Fallback behavior**: On FLEURS, the single greedy quote-loop clip (`fleurs_1982_447`, greedy WER `1.0`) recovered at `t=0.2` to WER `0.0`, removing all `+16` extra deletions (`D: 203 -> 187`, matching baseline). On MLS, all `15` greedy quote-loop clips plus `1` short word-repetition clip (`4705_6814_000059`) triggered fallback (`16/500`). Deletions dropped from `530` to `227` (`-44` vs. baseline), while substitutions rose modestly (`1602 -> 1621`, `+26` vs. baseline). Two MLS clips (`7456_6660_000080` and `1262_869_000085`) still matched the `6+` quote-character regex with brief mid-sentence quote bursts, but both recovered the rest of the sentence cleanly (sample WER fell from `0.6111 -> 0.1111` and `0.6667 -> 0.0588`).
 - **Measured outcome vs. gate**: Under identical guarded decoding, `exp2_fleurs_r32_a16_guard` beats `baseline_guard` on both test sets (`9.31%` vs. `9.78%` on FLEURS, `-0.47 pp`; `11.68%` vs. `11.80%` on MLS, `-0.12 pp`, though MLS per-sentence counts remain `118 better / 131 worse / 251 tied` and Whisper BasicNorm WER is `12.25%` vs. `11.84%` due to punctuation/spacing differences). Because primary normalized WER beats the baseline on both splits, the Task 3 AWS deployment gate is met.
+
+### Experiment 2b AWS Deployment (`exp2_fleurs_r32_a16` + Guarded Decoding)
+- **Decision: Align `deploy/code/inference.py` with evaluated guard settings**
+  - *Options considered*: (a) Keep greedy decoding in `deploy/code/inference.py`; (b) Apply the exact evaluated guard parameters (`temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)`, `compression_ratio_threshold=1.35`, `logprob_threshold=-1.0`, `return_timestamps=False`, `num_beams=1`, `max_new_tokens=225`, `seed=42`) in `predict_fn`.
+  - *Choice*: Option (b).
+  - *Reason*: Ensures the deployed model decodes identically to the guarded evaluation that cleared the deployment gate, and avoids greedy quote-repetition loops in live inference.
+  - *Rejected*: Option (a) (train/eval-to-serving skew; would re-introduce greedy quote loops on dialogue audio).
+- **Packaging & Local CPU Verification (`results/exp2b_local_cpu_handler_test.json`)**:
+  - Merged `exp2_fleurs_r32_a16` (`D:\Cloud_FineTuning_work\checkpoints\exp2_fleurs_r32_a16\best_adapter`) into `openai/whisper-small` in FP16 (`D:\Cloud_FineTuning_work\model.tar.gz`, **426.21 MB**, uncompressed `466.53 MB`, 46.2 s).
+  - Verified locally on CPU (`deploy/test_endpoint.py --mode local --out-path results/exp2b_local_cpu_handler_test.json`, without overwriting prior `results/local_cpu_handler_test.json`):
+    - Model load (`model_fn`): **739.0 ms**
+    - Clip 1 (`fleurs_2003_0`, 17.94 s): **4,513.5 ms** e2e (`4,511.8 ms` inference)
+    - Clip 2 (`fleurs_1796_5`, 8.40 s): **2,779.7 ms** e2e (`2,779.1 ms` inference)
+    - Clip 3 (`fleurs_1678_13`, 16.02 s): **3,565.8 ms** e2e (`3,565.0 ms` inference)
+- **Live AWS Serverless Deployment & Test (`results/exp2b_aws_endpoint_test.json`)**:
+  - Deployed via `deploy/deploy_serverless.py` (profile `cloudft`, region `eu-north-1`, `memory_size_in_mb=3072`, `max_concurrency=1`, reusing existing private S3 bucket `whisper-de-lora-<account>-eu-north-1`, DLC `huggingface-pytorch-inference:2.6.0-transformers4.51.3-cpu-py312-ubuntu22.04`).
+  - Endpoint creation: **122.8 s** to `InService`.
+  - Live inference (`deploy/test_endpoint.py --mode aws --out-path results/exp2b_aws_endpoint_test.json`, without overwriting prior `results/aws_endpoint_test.json`):
+    - Clip 1 (`fleurs_2003_0`, 17.94 s, cold start): **20,752.8 ms** e2e (`12,738.3 ms` container inference)
+    - Clip 2 (`fleurs_1796_5`, 8.40 s, warm): **5,385.5 ms** e2e (`5,200.6 ms` container inference)
+    - Clip 3 (`fleurs_1678_13`, 16.02 s, warm): **6,313.0 ms** e2e (`6,013.4 ms` container inference)
+    - Mean warm latency: **5,849.2 ms**. All 3 transcripts matched the local CPU verification bit-for-bit.
+- **Resources Created, Deleted & Verified (`eu-north-1`)**:
+  - Updated `s3://whisper-de-lora-<account>-eu-north-1/models/whisper-small-de-lora/model.tar.gz` (426.21 MB; bucket kept).
+  - Created and deleted via `deploy/teardown.py`: SageMaker Endpoint `whisper-small-de-lora-serverless`, EndpointConfig `whisper-small-de-lora-serverless`, Model `whisper-small-de-lora-serverless-model`, IAM inline policy `whisper-de-lora-sagemaker-minimal`, IAM Role `whisper-de-lora-sagemaker-role`.
+  - Independent `boto3` verification in `eu-north-1`: **0** endpoints, **0** endpoint configs, **0** models, target IAM role gone (`NoSuchEntity`), **0** `whisper*` IAM roles remaining.
