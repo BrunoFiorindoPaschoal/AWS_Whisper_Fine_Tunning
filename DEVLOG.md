@@ -67,4 +67,74 @@ Evaluated unchanged `openai/whisper-small` (FP16, `language="german"`, `task="tr
 - **Normalizer difference on FLEURS**: Our `normalize_german_text` yields 9.78% vs. 11.74% for Whisper's `BasicTextNormalizer(remove_diacritics=False)` because `normalize_german_text` replaces hyphens with spaces (treating `T-Rex` and `T. Rex` consistently as `t rex` and handling German hyphenated compounds uniformly). We use `normalize_german_text` identically for every baseline and fine-tuned run.
 - **Room for improvement on MLS**: Sample inspection reveals genuine acoustic/orthographic errors on older German audiobook vocabulary and 19th-century literary phrasing (e.g., `"epochemachende"` -> `"ebog machende"`, `"verrät"` -> `"freht"`, `"diener"` -> `"Däner"`). This gives LoRA clear room to improve on MLS while FLEURS serves as our out-of-domain canary for catastrophic forgetting.
 
+## 2026-12-02 — Phase 2: LoRA Fine-Tuning, Alpha Check & Rank Ablation
+
+### Pre-Training Bugs Caught by 30-Second GPU Smoke Test
+1. **Encoder gradient checkpointing hook**: With frozen base weights and `gradient_checkpointing_enable(use_reentrant=False)`, PyTorch only propagates gradients through checkpointed layers if layer inputs have `requires_grad=True`. Because Whisper's encoder takes log-Mel features via `conv1` (not `embed_tokens`), we added a forward hook on `model.get_encoder().conv1` in addition to `model.enable_input_require_grads()` and verified all encoder and decoder LoRA matrices received non-zero gradients (batch size 16 fit in 3,128 MB VRAM on the 6 GB RTX 2060).
+2. **`WhisperTokenizerFast` German prefix token bug**: Calling `WhisperProcessor.from_pretrained("openai/whisper-small", language="german", task="transcribe")` set `tokenizer.prefix_tokens` in Python but did not update the Rust fast-tokenizer post-processor, causing `tokenizer("hallo welt")` to emit `[<|startoftranscript|>, <|notimestamps|>, ...]` *without* `<|de|>` or `<|transcribe|>`. Calling `processor.tokenizer.set_prefix_tokens(language="german", task="transcribe", predict_timestamps=False)` explicitly fixed it, and we added a startup assertion in `src/train_lora.py`.
+3. **Leading-space BPE mismatch**: Inspecting baseline `generate()` token IDs revealed Whisper always emits a leading space token (`Ġ`) on the first word after `<|notimestamps|>` (e.g., `['ĠUnd', 'Ġals', ...]`). Prepending `" "` to training transcripts dropped step-0 validation cross-entropy loss on `mls_val_300` from `0.6582` to `0.5319`.
+
+### Diagnostic 1: LoRA Alpha Scaling Check (`alpha=r` vs. `alpha=2r`)
+Recent ASR literature reports that the common LLM heuristic `alpha = 2r` (scaling factor 2.0) can hurt encoder–decoder speech models. We ran a controlled 150-step check on `mls_train_25h` (`r=32`, `q_proj, v_proj, k_proj, out_proj`, `lr=2e-4`, effective batch size 16, `seed=42`), evaluated on `mls_val_300`:
+- **`alpha_check_r32_a64`** (`alpha=64`, scaling = **2.0**): train loss `0.3965`, grad norm ~0.70, val loss `0.2847`, val normalized WER **12.44%** (9.39 min, peak VRAM 2972.3 MB).
+- **`alpha_check_r32_a32`** (`alpha=32`, scaling = **1.0**): train loss `0.4205`, grad norm ~0.40, val loss `0.2863`, val normalized WER **12.15%** (9.29 min, peak VRAM 2972.3 MB).
+- **Finding**: `alpha=64` (2× scaling) pushed weights harder (higher grad norms, lower training loss) and degraded validation WER by +0.29 pp relative to `alpha=32`. Both were still above step-0 validation WER (10.25%), motivating a gentler configuration (`alpha=16` -> scaling `0.5`, classic `q_proj, v_proj`, `lr=1e-4`, `warmup_ratio=0.15`, leading-space BPE fix, and full 2-epoch 750-step runs).
+
+### Main Run (`lora_r32_a16`) & Controlled Rank Ablation (`lora_r8_a4`)
+- **Decision: Single-variable rank ablation (`r=32, alpha=16` vs. `r=8, alpha=4`)**
+  - *Options considered*: (a) LoRA rank 8 vs. 32 holding scaling $\alpha/r = 0.5$ constant; (b) LoRA vs. full fine-tune of the decoder.
+  - *Choice*: Option (a) (`r=32, alpha=16` vs. `r=8, alpha=4`, both on `q_proj, v_proj`, `lr=1e-4`, 750 steps / 2 epochs, `seed=42`).
+  - *Reason*: Isolates LoRA capacity cleanly at constant update scale and directly tests whether a 4× tighter low-rank bottleneck reduces overfitting and out-of-domain catastrophic forgetting on FLEURS.
+  - *Rejected*: Full decoder fine-tune (risks OOM on 6 GB VRAM without aggressive batch reduction and confounds optimizer memory with adapter rank).
+
+### Measured Training & Test Results (`results/*_summary.json`, `results/*_train_summary.json`)
+| Model | Trainable / Total Params | Adapter vs. Full Model | Train Time | Peak VRAM | MLS `test` Norm WER (%) | MLS `test` Raw WER (%) | FLEURS `de_de` Norm WER (%) | FLEURS `de_de` Raw WER (%) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline (`openai/whisper-small`) | 0 / 241,734,912 (0%) | 922.15 MB FP32 / 461.07 MB FP16 | — | 1470.1 MB (eval) | **11.80** | 43.91 | **9.78** | 14.42 |
+| `lora_r32_a16` (`r=32, a=16`, `q,v`) | 3,538,944 / 245,273,856 (**1.44%**) | **13.52 MB** | 44.58 min | 2931.8 MB | **13.73** (+1.93 pp) | 13.92 | **14.17** (+4.39 pp) | 47.60 |
+| `lora_r8_a4` (`r=8, a=4`, `q,v`) | 884,736 / 242,619,648 (**0.36%**) | **3.39 MB** | 42.92 min | 2901.4 MB | **13.79** (+1.99 pp) | 14.77 | **13.43** (+3.65 pp) | 41.39 |
+
+Total Phase 2 GPU training wall time across alpha checks (18.68 min) + main run (44.58 min) + rank ablation (42.92 min): **106.2 minutes (1.77 hours)** — inside the 2–4 hour budget.
+
+### Honest Analysis of Findings
+1. **Why validation loss fell 48% (`0.532 -> 0.278`) while normalized WER increased**:
+   - **German capitalization & BPE subword shift**: In German, every noun is capitalized (`Weltall`, `Diener`, `Entdeckung`). Pretrained `whisper-small` learned German nouns as single capitalized BPE tokens over 680,000 hours of cased transcripts. MLS German reference transcripts are 100% lowercase and unpunctuated, so fine-tuning spent most of its update capacity suppressing capitals and punctuation (dropping MLS raw WER from `43.91% -> 13.92%`), pushing the decoder onto sparser lowercase German subword sequences and causing phonetic spelling slips (e.g., `"Weltalls auf"` -> `"weltals alf"`, `"verrät"` -> `"frede"`).
+   - **Already-strong baseline vs. 16-narrator training subset**: `whisper-small` already achieves strong German WER out of the box (9.78% FLEURS, 11.80% MLS). Fine-tuning on 24.79 h from 16 LibriVox narrators could not surpass Whisper's broad German pretraining when evaluated on 30 disjoint MLS test speakers and diverse FLEURS speakers.
+2. **Catastrophic forgetting observed and partially mitigated by lower rank**:
+   - On out-of-domain FLEURS, `lora_r32_a16` degraded normalized WER by **+4.39 pp** (`9.78% -> 14.17%`) and raw WER from `14.42% -> 47.60%`.
+   - Cutting LoRA rank 4× (`r=8, a=4`, 0.36% params, 3.39 MB adapter) matched in-domain MLS within 0.06 pp (`13.79%` vs. `13.73%`) while **reducing out-of-domain forgetting on FLEURS by 0.74 pp** (`13.43%` vs. `14.17%`) and preserving more capitalization (`41.39%` vs. `47.60%` raw WER).
+3. **Key lesson**: Falling cross-entropy loss is misleading when target formatting differs from pretraining. To improve German Whisper WER in future iterations, train on *cased, punctuated* German transcripts (or apply a German truecaser/punctuator to MLS targets) or target a genuinely low-resource / noisy acoustic domain where Whisper's baseline is weak.
+
+## 2026-12-02 — Phase 3: AWS SageMaker Serverless Inference (Prepared, Not Run — Invalid Credentials)
+
+### Credential Check
+- Verified via standard AWS profile mechanism (`python deploy/deploy_serverless.py --check-only`, profile `cloudft`, region `eu-central-1`; no keys printed or inspected).
+- `boto3` detected profile `cloudft`, and `sts:GetCallerIdentity` returned:
+  `An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation: The security token included in the request is invalid.`
+- **Status**: Marked **prepared, not run (invalid credentials for profile `cloudft`)**. Zero AWS resources were created on AWS, and zero charges were incurred.
+
+### Verified Packaging & Local CPU Handler Test
+- Verified the official Hugging Face PyTorch CPU DLC image URI in `eu-central-1` via `sagemaker==2.257.7`:
+  `763104351884.dkr.ecr.eu-central-1.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-cpu-py312-ubuntu22.04`.
+- **Decision: Merge `lora_r8_a4` and store merged weights in FP16 (`model.safetensors`)**
+  - *Choice*: Selected `lora_r8_a4` (best overall balance: 0.74 pp less FLEURS forgetting than `r=32` and virtually identical MLS WER), merged via `merge_and_unload()`, and saved in `float16` while `deploy/code/inference.py` loads in `float32` on CPU.
+  - *Reason*: Halves `model.tar.gz` size from ~922 MB to **426.20 MB** (466.52 MB uncompressed), halving S3 storage cost (~$0.011/mo in `eu-central-1`) and serverless cold-start S3 download time, while keeping native x86 FP32 compute speed on CPU.
+- **Local CPU end-to-end verification (`results/local_cpu_handler_test.json`)**:
+  - Ran `deploy/test_endpoint.py --mode local` executing the exact SageMaker `deploy/code/inference.py` (`model_fn`, `input_fn`, `predict_fn`, `output_fn`) on CPU with 3 real German WAV clips from `fleurs_test`:
+    - Model load (`model_fn` on CPU): **6,477.8 ms**
+    - Clip 1 (`fleurs_2003_0`, 17.94 s): **5,285.3 ms** e2e
+    - Clip 2 (`fleurs_1796_5`, 8.40 s): **2,934.3 ms** e2e
+    - Clip 3 (`fleurs_1678_13`, 16.02 s): **3,512.3 ms** e2e
+- Documented complete step-by-step AWS setup, deployment, testing, teardown, `eu-central-1` pricing estimates (with official AWS pricing URLs), Free Plan credit coverage, and the Docker/Lambda/ECR fallback in `docs/DEPLOY.md`.
+
+### AWS Resources Created & Deleted
+- **Created**: None (blocked on `InvalidClientTokenId` for profile `cloudft`).
+- **Deleted**: N/A (`deploy/teardown.py` is implemented and ready to delete Endpoint, EndpointConfig, Model, and IAM Role while keeping only the S3 bucket).
+
+## 2026-12-02 — Phase 4: Documentation, Visualization & Unit Tests
+- Added `src/plot_results.py` and generated `results/wer_comparison.png`.
+- Expanded `tests/test_core.py` to 16 unit tests covering `src/text_norm.py`, `src/metrics.py`, `src/data_utils.py`, and `deploy/code/inference.py` audio resampling & JSON/WAV I/O.
+- Completed `README.md`, `docs/LEARNING_NOTES.md`, `docs/DEPLOY.md`, and `DEVLOG.md`.
+
+
 

@@ -116,3 +116,43 @@ class TestDataUtils:
         assert stats["max_sec"] == 30.0
         assert stats["total_hours"] == pytest.approx(60.0 / 3600.0, abs=1e-3)
         assert summarize_durations([])["count"] == 0
+
+
+class TestInferenceHandlerIO:
+    def test_input_fn_wav_and_resampling(self):
+        import base64
+        import io
+        import json
+        import sys
+        from pathlib import Path
+
+        import numpy as np
+        import soundfile as sf
+
+        code_dir = str(Path("deploy/code").resolve())
+        if code_dir not in sys.path:
+            sys.path.insert(0, code_dir)
+        import inference  # type: ignore
+
+        # Create 0.5 s stereo 32 kHz sine wave -> should resample to 16 kHz mono (8000 samples)
+        t = np.linspace(0.0, 0.5, 16000, endpoint=False, dtype=np.float32)
+        stereo = np.stack([0.2 * np.sin(2 * np.pi * 440 * t), 0.2 * np.sin(2 * np.pi * 440 * t)], axis=1)
+        buf = io.BytesIO()
+        sf.write(buf, stereo, 32000, format="WAV", subtype="PCM_16")
+        wav_bytes = buf.getvalue()
+
+        parsed = inference.input_fn(wav_bytes, content_type="audio/wav")
+        assert parsed["waveform"].ndim == 1
+        assert abs(len(parsed["waveform"]) - 8000) <= 2
+        assert parsed["duration_sec"] == pytest.approx(0.5, abs=0.01)
+        assert parsed["language"] == "german"
+
+        # JSON base64 input
+        payload = json.dumps({"audio_base64": base64.b64encode(wav_bytes).decode("ascii")}).encode("utf-8")
+        parsed_json = inference.input_fn(payload, content_type="application/json")
+        assert abs(len(parsed_json["waveform"]) - 8000) <= 2
+
+        body, ctype = inference.output_fn({"text": "über grüße"})
+        assert ctype == "application/json"
+        assert json.loads(body)["text"] == "über grüße"
+

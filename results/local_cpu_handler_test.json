@@ -1,0 +1,34 @@
+{
+  "mode": "local_cpu",
+  "merged_dir": "D:\\Cloud_FineTuning_work\\merged_model",
+  "model_load_ms": 6477.8,
+  "clips": [
+    {
+      "clip_index": 1,
+      "sample_id": "fleurs_2003_0",
+      "duration_sec": 17.94,
+      "reference": "Für die besten Aussichten auf Hongkong sollten Sie die Insel verlassen und zum gegenüberliegenden Ufer von Kowloon fahren.",
+      "prediction": "Für die besten Aussichten auf Hongkong sollten sie die insel verlassen und zum gegenüberliegenden ufer von kowloon fahren",
+      "e2e_latency_ms": 5285.3,
+      "model_inference_ms": 5223.9
+    },
+    {
+      "clip_index": 2,
+      "sample_id": "fleurs_1796_5",
+      "duration_sec": 8.4,
+      "reference": "Dieses Sediment war nötig, um Sandbänke und Strände zu bilden, die als Lebensräume für Wildtiere dienten.",
+      "prediction": "dieses sediment war nötig um sandbänke und schrenne zu bilden die als lebensrömme für wildtiere dienten",
+      "e2e_latency_ms": 2934.3,
+      "model_inference_ms": 2933.7
+    },
+    {
+      "clip_index": 3,
+      "sample_id": "fleurs_1678_13",
+      "duration_sec": 16.02,
+      "reference": "In seinem Artikel Die Rede des Präsidenten zeigte Oliver Sacks auf, wie Leute, die wegen eines Hirnschadens keine Sprache mehr verstehen können, trotzdem die Ehrlichkeit von Menschen richtig einschätzen können.",
+      "prediction": "In seinem Artikel \"Die Rede des Präsidenten\" zeigte Oliver's Sex auf, wie Leute die wegen eines Höhenschans keine Sprache mehr verstehen können, trotzdem die Ehrlichkeit von Menschen richtig einschätzen können.",
+      "e2e_latency_ms": 3512.3,
+      "model_inference_ms": 3511.4
+    }
+  ]
+}

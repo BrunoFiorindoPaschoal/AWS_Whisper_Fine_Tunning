@@ -52,14 +52,16 @@ $$h = W_0 x + \frac{\alpha}{r} B A x$$
     - Full matrix: $768 \times 768 = 589,824$ parameters.
     - LoRA with $r = 32$: $(768 \times 32) + (32 \times 768) = 49,152$ parameters — **12× smaller**!
     - LoRA with $r = 8$: $(768 \times 8) + (8 \times 768) = 12,288$ parameters — **48× smaller**!
-  - Across all 144 attention projections (`q_proj`, `v_proj`, `k_proj`, `out_proj` in 12 encoder self-attention blocks + 12 decoder self-attention blocks + 12 decoder cross-attention blocks):
-    - $r = 32$: **7,077,888** trainable parameters (**2.84%** of 248.8M total; ~27 MB adapter file vs. ~922 MB FP32 full model).
-    - $r = 8$: **1,769,472** trainable parameters (**0.73%** of total; ~6.8 MB adapter file).
+  - Across all 72 `q_proj, v_proj` attention projections in Whisper-small (12 encoder self-attention blocks + 12 decoder self-attention blocks + 12 decoder cross-attention blocks):
+    - $r = 32$: **3,538,944** trainable parameters (**1.44%** of 245.3M total; **13.52 MB** adapter file vs. **922.15 MB** FP32 full model).
+    - $r = 8$: **884,736** trainable parameters (**0.36%** of 242.6M total; **3.39 MB** adapter file).
+  - (Adding `k_proj` and `out_proj` doubles those counts to 7,077,888 / 2.84% / 27.04 MB at $r = 32$, which we tested during our initial 150-step alpha scaling check.)
 - **Which matrices to adapt?**
-  - Attention projections (`q_proj`, `k_proj`, `v_proj`, `out_proj`) control *what acoustic frames the model attends to* and *how cross-attention aligns audio frames to German subwords*. Adapting all four attention projections gives more capacity than `q_proj, v_proj` alone while keeping the adapter tiny.
+  - Attention projections (`q_proj`, `v_proj` — and optionally `k_proj`, `out_proj`) control *what acoustic frames the model attends to* and *how cross-attention aligns audio frames to German subwords*. Adapting `q_proj, v_proj` keeps the adapter compact and regularizes updates on modest datasets.
 - **Rank $r$ and scaling $\alpha$**:
   - The effective update scale is $\frac{\alpha}{r}$.
-  - A popular LLM heuristic sets $\alpha = 2r$ (scaling = 2.0), which amplifies LoRA updates relative to pretrained weights. In encoder–decoder speech models, overly aggressive scaling can destabilize pretrained acoustic-to-text alignment or overfit faster. We explicitly test $\alpha = 32$ ($\alpha/r = 1.0$) vs. $\alpha = 64$ ($\alpha/r = 2.0$) in our 150-step check ([`DEVLOG.md`](../DEVLOG.md)) and compare $r = 32$ vs. $r = 8$ in our rank ablation.
+  - A popular LLM heuristic sets $\alpha = 2r$ (scaling = 2.0), which amplifies LoRA updates relative to pretrained weights. In encoder–decoder speech models, overly aggressive scaling hurts generalization: in our 150-step check on `mls_val_300`, $\alpha = 64$ ($\alpha/r = 2.0$) yielded **12.44%** val WER vs. **12.15%** for $\alpha = 32$ ($\alpha/r = 1.0$) and **11.97%** for our gentler $r = 32, \alpha = 16$ ($\alpha/r = 0.5$) run ([`DEVLOG.md`](../DEVLOG.md)).
+  - In our controlled rank ablation (holding $\alpha/r = 0.5$ constant), reducing rank 4× from $r = 32$ to $r = 8$ matched in-domain MLS WER within 0.06 pp (**13.79%** vs. **13.73%**) while cutting out-of-domain catastrophic forgetting on FLEURS by **0.74 pp** (**13.43%** vs. **14.17%**).
 - **Zero inference overhead via merging**:
   - Because $W_0 x + \frac{\alpha}{r} B A x = \left(W_0 + \frac{\alpha}{r} B A\right) x$ is linear, after training we compute $W_{\text{merged}} = W_0 + \frac{\alpha}{r} B A$ once (`peft_model.merge_and_unload()` in [`deploy/merge_and_package.py`](../deploy/merge_and_package.py)) and deploy a standard Whisper model with zero extra latency!
 
@@ -100,7 +102,7 @@ When you fine-tune a general pretrained model on one narrow dataset (19th/20th-c
 - To detect forgetting honestly, we evaluate every checkpoint on **two** test sets:
   1. **MLS German `test` (in-domain, 500 clips)**: audiobooks, same domain as training.
   2. **Google FLEURS `de_de` `test` (out-of-domain, 841 clips)**: modern Wikipedia sentences read by diverse speakers on varied microphones, never seen during training.
-- Note an extra nuance: fine-tuning on lowercase unpunctuated MLS teaches Whisper to drop capitalization and punctuation, so *raw* WER on cased FLEURS increases even if *normalized* speech recognition WER stays stable or improves. Always compare **normalized WER** for acoustic/lexical accuracy!
+- Note an extra nuance observed directly in our experiments: fine-tuning on lowercase, unpunctuated MLS German caused validation cross-entropy loss to plunge 48% (`0.532 -> 0.278`) and MLS raw WER to drop from `43.91% -> 13.92%`, yet *normalized* WER increased (`11.80% -> 13.73%` on MLS; `9.78% -> 14.17%` on FLEURS for `r=32`). Because German capitalizes every noun, forcing Whisper off its pretrained capitalized German BPE tokens onto lowercase subwords disrupts spelling accuracy — proving why **falling training/validation loss alone does not guarantee better WER**!
 
 ---
 

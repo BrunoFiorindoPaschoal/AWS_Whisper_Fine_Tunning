@@ -10,13 +10,13 @@
 ## Architecture Overview
 
 ```
-Local RTX 2060 (LoRA adapter, ~13.5 MB)
+Local RTX 2060 (LoRA adapter, 3.39 MB for r=8 / 13.52 MB for r=32)
         │  deploy/merge_and_package.py (merge_and_unload -> FP16 safetensors + code/inference.py)
         ▼
-D:\Cloud_FineTuning_work\model.tar.gz (~460 MB)
+D:\Cloud_FineTuning_work\model.tar.gz (426.20 MB verified)
         │  deploy/deploy_serverless.py (boto3 S3 upload)
         ▼
-Amazon S3 Bucket (eu-central-1, private, ~$0.01/month)
+Amazon S3 Bucket (eu-central-1, private, ~$0.011/month)
         │  SageMaker Model + ServerlessInferenceConfig (6144 MB CPU, max_concurrency=1)
         ▼
 Amazon SageMaker Serverless Endpoint (scales to 0 when idle -> $0.00/hr)
@@ -67,10 +67,10 @@ $py = "$work\.venv\Scripts\python.exe"
 Expected output: `Authenticated to AWS account <ACCOUNT_ID> in eu-central-1 (sagemaker SDK 2.257.7).`
 
 ### Step 2: Merge LoRA Adapter & Package `model.tar.gz`
-(Skip if `D:\Cloud_FineTuning_work\model.tar.gz` was already built.)
+(Already built at `D:\Cloud_FineTuning_work\model.tar.gz` — **426.20 MB** — using `lora_r8_a4`, which had lower out-of-domain forgetting on FLEURS.)
 ```powershell
 & $py deploy/merge_and_package.py `
-  --adapter-path "$work\checkpoints\lora_r32_a16\best_adapter" `
+  --adapter-path "$work\checkpoints\lora_r8_a4\best_adapter" `
   --merged-dir "$work\merged_model" `
   --tar-path "$work\model.tar.gz" `
   --save-dtype float16
@@ -79,6 +79,7 @@ Optional local CPU dry-run of the exact SageMaker handler (`deploy/code/inferenc
 ```powershell
 & $py deploy/test_endpoint.py --mode local
 ```
+Already verified locally (`results/local_cpu_handler_test.json`): CPU model load took **6,477.8 ms**, and transcribing 3 real German WAV clips (17.94 s, 8.40 s, 16.02 s) took **5,285.3 ms**, **2,934.3 ms**, and **3,512.3 ms** end-to-end.
 
 ### Step 3: Upload to S3 & Deploy SageMaker Serverless Endpoint
 ```powershell
