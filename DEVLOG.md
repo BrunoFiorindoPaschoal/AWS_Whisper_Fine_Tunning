@@ -165,3 +165,37 @@ Valid IAM access keys for profile `cloudft` were added after Phase 3 had been ma
 - Deleted by `deploy/teardown.py --region eu-north-1` after every attempt: endpoint, endpoint config, model, inline policy, IAM role. Verified: 0 endpoints, 0 endpoint configs, 0 models, no `whisper` IAM roles left.
 - Kept on purpose: the S3 bucket (about 0.43 GB).
 - Nothing was created in `eu-central-1` (the bucket creation was denied before anything else ran).
+
+## 2026-12-02 — Investigation: why Experiment 1 got worse
+
+After Experiment 1 degraded normalized WER on both test sets (baseline -> `lora_r32_a16` -> `lora_r8_a4`: MLS `11.80 -> 13.73 -> 13.79%`, FLEURS `9.78 -> 14.17 -> 13.43%`), a targeted post-run investigation isolated the root cause:
+
+1. **Error breakdown — extra errors are substitutions**:
+   - Qualitative inspection showed phonetic misspellings such as `"Weltalls auf"` -> `"weltals alf"` and `"Planeten"` -> `"pleneten"`.
+   - Counted with `jiwer` on normalized text (`baseline` vs. `lora_r8_a4`):
+     - **MLS (`mls_test_500`)**: substitutions `1595 -> 1909`; LoRA is better on `103` sentences and worse on `272` of `500`.
+     - **FLEURS (`fleurs_test`)**: substitutions `1339 -> 1877`; LoRA is better on `90` sentences and worse on `400` of `841`.
+
+2. **Decisive test — teacher-forced NLL per word (cased+punctuated vs. lowercase/unpunctuated)**:
+   - Scored on the first 300 `fleurs_test` sentences with [`scripts/style_nll_check.py`](scripts/style_nll_check.py) (re-run verified identically against the original investigation; saved to [`results/exp1_style_nll_check.json`](results/exp1_style_nll_check.json)):
+     - **Base `openai/whisper-small`**: `0.651` nats/word (cased+punctuated) vs. `1.015` nats/word (lowercase, no punctuation).
+     - **`lora_r8_a4` adapter**: `0.836` nats/word (cased+punctuated) vs. `0.691` nats/word (lowercase, no punctuation).
+   - **Interpretation**: `whisper-small` strongly prefers normally written German. This matches the Whisper paper (Radford et al., 2022, *"Robust Speech Recognition via Large-Scale Weak Supervision"*, arXiv:2212.04356, Section 2.1 *Data Processing*), which explicitly filters out all-uppercase and all-lowercase transcripts during training data preparation because *"an all-uppercase or all-lowercase transcript is very unlikely to be human generated"* (a heuristic to discard machine-generated ASR captions).
+   - Training on MLS labels (100% lowercase, no punctuation) forced the decoder into an unfamiliar output style. It learned the style (validation loss fell `0.53 -> 0.28`), yet even in the new lowercase style it finishes worse (`0.691`) than the base model in its native cased style (`0.651`), while forgetting the cased style (`0.836`). Because evaluation normalization removes case and punctuation, the higher normalized WER directly measures this lost spelling knowledge.
+
+3. **Minor contributors**:
+   - Old vs. reformed German spelling: MLS training text uses `"daß"` `1215` times vs. `"dass"` `11` times, whereas MLS test references mostly use `"dass"` (`108` vs. `16`); the fine-tuned model wrote `"daß"` `17` times vs. `7` for the baseline.
+   - Number formatting: MLS writes numbers as words while FLEURS uses digits.
+   - Speaker diversity: only `16` speakers appear in the 25 h MLS training subset.
+
+4. **Ruled out**:
+   - Label construction, German/transcribe prefix tokens, and evaluation adapter loading were verified correct.
+   - The BPE token-count effect of lowercasing alone is small (German nouns average `2.384` tokens/word capitalized vs. `2.536` lowercased, `+6%`).
+
+### Decision: Design Experiment 2 as a Single-Variable Test of Target Text Style
+- **Options considered**:
+  1. Truecase and punctuate MLS training transcripts with an external German model.
+  2. Train on natively cased, punctuated German speech from `google/fleurs` (`de_de`, `train`, field `raw_transcription`) while keeping Experiment 1's main LoRA hyperparameters (`r=32, alpha=16, q_proj+v_proj, lr=1e-4, cosine, warmup 0.15, effective batch 16, fp16`) fixed.
+- **Choice**: Option 2.
+- **Reason**: Eliminates synthetic truecaser/punctuator noise and directly tests the single causal variable (human-written cased+punctuated German transcripts) using the exact same training pipeline and hyperparameters.
+- **Rejected**: Option 1 (introduces an external model's casing/punctuation errors as a confounding variable).
