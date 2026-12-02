@@ -1,12 +1,12 @@
 """Deploy merged German Whisper model to AWS SageMaker Serverless Inference.
 
 Uses:
-- AWS profile `cloudft` (configurable) in region `eu-central-1`
+- AWS profile `cloudft` (configurable) in region `eu-north-1 (Stockholm)`
 - S3 bucket to host `model.tar.gz`
 - Minimal-privilege IAM execution role (deleted by deploy/teardown.py)
 - SageMaker Python SDK v2 (`sagemaker==2.257.7`) with Hugging Face CPU DLC
   (PyTorch 2.6.0, Transformers 4.51.3, Python 3.12)
-- ServerlessInferenceConfig(memory_size_in_mb=6144, max_concurrency=1) -> pay per request only
+- ServerlessInferenceConfig(memory_size_in_mb=3072, max_concurrency=1) -> pay per request only
 
 NEVER logs or prints AWS credentials.
 """
@@ -28,11 +28,11 @@ from sagemaker.huggingface import HuggingFaceModel
 from sagemaker.serverless import ServerlessInferenceConfig
 
 DEFAULT_PROFILE = "cloudft"
-DEFAULT_REGION = "eu-central-1"
+DEFAULT_REGION = "eu-north-1"  # the Free-plan account is region-locked here (see DEVLOG)
 DEFAULT_TAR_PATH = Path(r"D:\Cloud_FineTuning_work\model.tar.gz")
 DEFAULT_STATE_PATH = Path(r"D:\Cloud_FineTuning_work\aws_deployment_state.json")
 
-# Verified against sagemaker==2.257.7 in eu-central-1:
+# Verified against sagemaker==2.257.7 in eu-central-1 and used live in eu-north-1:
 # 763104351884.dkr.ecr.eu-central-1.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-cpu-py312-ubuntu22.04
 DLC_TRANSFORMERS_VERSION = "4.51.3"
 DLC_PYTORCH_VERSION = "2.6.0"
@@ -147,7 +147,7 @@ def main() -> None:
     parser.add_argument("--region", type=str, default=DEFAULT_REGION)
     parser.add_argument("--tar-path", type=Path, default=DEFAULT_TAR_PATH)
     parser.add_argument("--state-path", type=Path, default=DEFAULT_STATE_PATH)
-    parser.add_argument("--memory-mb", type=int, default=6144, choices=[1024, 2048, 3072, 4096, 5120, 6144])
+    parser.add_argument("--memory-mb", type=int, default=3072, choices=[1024, 2048, 3072, 4096, 5120, 6144])
     parser.add_argument("--max-concurrency", type=int, default=1)
     parser.add_argument("--endpoint-name", type=str, default="whisper-small-de-lora-serverless")
     parser.add_argument("--role-name", type=str, default="whisper-de-lora-sagemaker-role")
@@ -201,6 +201,10 @@ def main() -> None:
         name=model_name,
         env={
             "HF_HUB_OFFLINE": "1",
+            # Without these the SDK sends an empty script name and the container silently
+            # falls back to its default handler, which rejects audio/wav.
+            "SAGEMAKER_PROGRAM": "inference.py",
+            "SAGEMAKER_SUBMIT_DIRECTORY": "/opt/ml/model/code",
             "OMP_NUM_THREADS": "4",
         },
     )

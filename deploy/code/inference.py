@@ -61,6 +61,10 @@ def input_fn(request_body: bytes | str, content_type: str = "audio/wav") -> dict
     language = "german"
     task = "transcribe"
 
+    # The SageMaker model server hands the body over as a bytearray, not bytes.
+    if isinstance(request_body, bytearray):
+        request_body = bytes(request_body)
+
     if ctype == "application/json":
         payload = json.loads(request_body.decode("utf-8") if isinstance(request_body, bytes) else request_body)
         if "audio_base64" not in payload:
@@ -118,6 +122,10 @@ def predict_fn(data: dict[str, Any], model_bundle: dict[str, Any]) -> dict[str, 
     }
 
 
-def output_fn(prediction: dict[str, Any], accept: str = "application/json") -> tuple[str, str]:
-    """Serialize prediction dictionary as UTF-8 JSON."""
-    return json.dumps(prediction, ensure_ascii=False), "application/json"
+def output_fn(prediction: dict[str, Any], accept: str = "application/json") -> str:
+    """Serialize prediction dictionary as UTF-8 JSON.
+
+    Returns only the body: the Hugging Face inference toolkit sets the content type itself,
+    and a (body, content_type) tuple would be sent back to the client as a JSON list.
+    """
+    return json.dumps(prediction, ensure_ascii=False)

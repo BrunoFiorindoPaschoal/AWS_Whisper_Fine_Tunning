@@ -138,3 +138,30 @@ Total Phase 2 GPU training wall time across alpha checks (18.68 min) + main run 
 
 
 
+
+## 2026-12-02 — Phase 3b: Live AWS deployment (four problems, four fixes)
+Valid IAM access keys for profile `cloudft` were added after Phase 3 had been marked blocked, so the deployment was run live. It failed three times before it worked; each failure taught something about how AWS behaves, so all four are recorded.
+
+1. **Region lock (service control policy).** In `eu-central-1` the very first write, `s3:CreateBucket`, failed with `AccessDenied ... with an explicit deny in a service control policy`. A new AWS Free-plan account belongs to an AWS-managed organization whose service control policy (SCP) denies everything outside one region. An SCP sits above IAM: even `AdministratorAccess` cannot override an explicit deny. Read-only probes (`list_endpoints`, `list_functions`, `describe_repositories`) in five regions showed that only `eu-north-1` (Stockholm) is open, which is also the region the console opens in.
+   *Decision*: deploy in `eu-north-1`; made it the default in `deploy_serverless.py` and `teardown.py`.
+   *Lesson*: the teardown of that attempt then looked in the wrong region. Teardown must read the region from the deployment state, and the state should be written before the first resource is created, not only after success.
+2. **Serverless memory quota.** `CreateEndpoint` failed with `ResourceLimitExceeded: 'Memory size in MB per serverless endpoint' is 3072 MBs ... request delta of 6144 MBs`. New accounts get a lower quota than the documented 6144 MB maximum.
+   *Decision*: 3072 MB instead of requesting a quota increase. The merged FP16 model is 467 MB and the local CPU test needed far less than 3 GB, so 3072 MB is enough; it also halves the per-second price.
+3. **Custom inference script ignored.** The endpoint reached `InService` (183 s), but the first request returned `Content type audio/wav is not supported by this framework`. The CloudWatch log showed `No inference script implementation was found`: the SDK passed an empty program name, so the Hugging Face container fell back to its default handler (which expects JSON text input).
+   *Fix*: set `SAGEMAKER_PROGRAM=inference.py` and `SAGEMAKER_SUBMIT_DIRECTORY=/opt/ml/model/code` explicitly in the model's environment.
+   *Lesson*: when an endpoint misbehaves, read its CloudWatch log first; the error returned to the client hid the real cause.
+4. **Input and output types inside the container.** The model server hands the request body to `input_fn` as a `bytearray`, not `bytes`, so the WAV branch tried `.encode()` on it. After that was fixed, the transcription succeeded, but `output_fn` returned a `(body, content_type)` tuple, which the toolkit serialized as a JSON list. The local CPU test had not caught either problem because it called the handler with `bytes` and unpacked the tuple itself.
+   *Fix*: convert `bytearray` to `bytes` in `input_fn`; `output_fn` returns only the JSON string; local test and unit test updated (16 tests pass).
+   *Lesson*: a local test of the handler checks the logic but not the contract with the real server; only the live call checks that.
+
+### Live result (`results/aws_endpoint_test.json`)
+- `eu-north-1`, SageMaker Serverless, 3072 MB, max concurrency 1, model = whisper-small + `lora_r8_a4` merged (FP16).
+- Endpoint creation: 274.3 s to `InService`.
+- Clip 1 (17.94 s audio), cold start: **13.28 s** end to end, 5.60 s of it inference in the container (the rest is starting the container and loading the model).
+- Clips 2 and 3 (8.40 s, 16.02 s), warm: **5.22 s** and **5.96 s** end to end (mean 5.59 s).
+
+### AWS resources created and deleted (all attempts)
+- Created: private S3 bucket `whisper-de-lora-<account>-eu-north-1` with `models/whisper-small-de-lora/model.tar.gz`; IAM role `whisper-de-lora-sagemaker-role` with one inline policy; SageMaker model, endpoint config and endpoint `whisper-small-de-lora-serverless` (created three times, once per attempt that got that far).
+- Deleted by `deploy/teardown.py --region eu-north-1` after every attempt: endpoint, endpoint config, model, inline policy, IAM role. Verified: 0 endpoints, 0 endpoint configs, 0 models, no `whisper` IAM roles left.
+- Kept on purpose: the S3 bucket (about 0.43 GB).
+- Nothing was created in `eu-central-1` (the bucket creation was denied before anything else ran).

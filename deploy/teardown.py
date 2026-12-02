@@ -51,7 +51,7 @@ def main() -> None:
         state = json.loads(args.state_path.read_text(encoding="utf-8"))
 
     profile = args.profile or state.get("profile", "cloudft")
-    region = args.region or state.get("region", "eu-central-1")
+    region = args.region or state.get("region", "eu-north-1")
     endpoint_name = args.endpoint_name or state.get("endpoint_name", "whisper-small-de-lora-serverless")
     endpoint_config_name = state.get("endpoint_config_name", endpoint_name)
     model_name = args.model_name or state.get("model_name", f"{endpoint_name}-model")

@@ -2,7 +2,7 @@
 
 An end-to-end machine learning engineering and cloud deployment portfolio project demonstrating:
 1. **Parameter-Efficient Fine-Tuning (LoRA)** of `openai/whisper-small` (241.7M parameters) for German automatic speech recognition (ASR) on a single 6 GB consumer GPU (**NVIDIA RTX 2060**, FP16 + gradient checkpointing), including a controlled **alpha scaling check** and **rank ablation (`r=32` vs. `r=8`)**.
-2. **AWS SageMaker Serverless Inference** deployment tooling (`eu-central-1`, CPU 6144 MB, max concurrency 1, pay-per-request, least-privilege IAM role, S3 model artifact storage, and automated teardown), locally verified end-to-end on CPU.
+2. **AWS SageMaker Serverless Inference** deployment (`eu-north-1`, CPU 3072 MB, max concurrency 1, pay-per-request, least-privilege IAM role, S3 model artifact storage, and automated teardown), verified locally on CPU and live on AWS.
 3. **Beginner-friendly technical documentation**: [`docs/LEARNING_NOTES.md`](docs/LEARNING_NOTES.md), [`docs/DEPLOY.md`](docs/DEPLOY.md), and [`DEVLOG.md`](DEVLOG.md).
 
 ---
@@ -47,14 +47,17 @@ Source files: [`results/baseline_summary.json`](results/baseline_summary.json), 
 
 ## AWS Serverless Deployment Status & Verification
 
-- **Status**: **Prepared, not run on AWS (invalid credentials)**.
-  Checking profile `cloudft` in `eu-central-1` via `deploy/deploy_serverless.py --check-only` returned `InvalidClientTokenId` from AWS STS. Zero AWS resources were created and $0.00 was billed.
+- **Status**: **Deployed, tested live and torn down** on 2026-12-02 in `eu-north-1` (Stockholm), SageMaker Serverless, 3072 MB, max concurrency 1 (`results/aws_endpoint_test.json`).
+  - Endpoint creation: 274 s until `InService`.
+  - 3 FLEURS German clips (17.9 s, 8.4 s, 16.0 s of audio): **13.3 s** for the first (cold-start) request, **5.6 s** mean for the warm requests (5.0-5.7 s of that is model inference on CPU inside the container).
+  - `deploy/teardown.py` deleted endpoint, endpoint config, model and IAM role and verified 0 endpoints remain; only the private S3 bucket with `model.tar.gz` is kept.
+  - Four problems had to be solved on the way (region lock, serverless memory quota, inference script not picked up, response format); see the DEVLOG entry "Phase 3b".
 - **Local end-to-end packaging & CPU verification**:
   - Merged `lora_r8_a4` into `openai/whisper-small` in FP16 and packaged `D:\Cloud_FineTuning_work\model.tar.gz` (**426.20 MB**) with `code/inference.py` and `code/requirements.txt`.
   - Verified the exact SageMaker handler (`deploy/code/inference.py`) on CPU (`results/local_cpu_handler_test.json`): **6.48 s** model load, and **5.29 s / 2.93 s / 3.51 s** end-to-end transcription on 3 real German WAV clips (17.94 s, 8.40 s, 16.02 s).
-- **Verified SageMaker DLC (`sagemaker==2.257.7`, `eu-central-1`)**:
-  `763104351884.dkr.ecr.eu-central-1.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-cpu-py312-ubuntu22.04`
-- **Estimated AWS Cost (`eu-central-1`)**: ~$0.0036 for 3 serverless test clips ($0.000120/s at 6144 MB, $0.00/hr idle) + ~$0.011/month to store `model.tar.gz` (426 MB) in S3 Standard — fully covered by AWS Free Plan credits ($100–$200). See [`docs/DEPLOY.md`](docs/DEPLOY.md) for exact commands, pricing citations, teardown verification, and the Docker/Lambda/ECR fallback.
+- **SageMaker DLC (`sagemaker==2.257.7`)**, same image in every region, here for `eu-north-1`:
+  `763104351884.dkr.ecr.eu-north-1.amazonaws.com/huggingface-pytorch-inference:2.6.0-transformers4.51.3-cpu-py312-ubuntu22.04`
+- **Estimated AWS Cost**: well under $0.01 per test run (serverless bills per ms of compute; the per-second rate scales with memory, so 3072 MB costs about half of the 6144 MB rate quoted in DEPLOY.md; $0.00/hr idle) + ~$0.011/month to store `model.tar.gz` (426 MB) in S3 Standard — fully covered by AWS Free Plan credits ($100–$200). See [`docs/DEPLOY.md`](docs/DEPLOY.md) for exact commands, pricing citations, teardown verification, and the Docker/Lambda/ECR fallback.
 
 ### Architecture Sketch
 
@@ -67,8 +70,8 @@ Source files: [`results/baseline_summary.json`](results/baseline_summary.json), 
                │  model.tar.gz (426.2 MB FP16 + code/inference.py)
                ▼
 ┌──────────────────────────────┐      ┌─────────────────────────────────────┐
-│  Amazon S3 (eu-central-1)    │─────▶│  SageMaker Serverless Endpoint      │
-│  Private bucket (~$0.01/mo)  │      │  HF PyTorch 2.6 CPU DLC, 6144 MB    │
+│  Amazon S3 (eu-north-1)      │─────▶│  SageMaker Serverless Endpoint      │
+│  Private bucket (~$0.01/mo)  │      │  HF PyTorch 2.6 CPU DLC, 3072 MB    │
 └──────────────────────────────┘      │  max_concurrency=1 ($0.00/hr idle)  │
                                       └─────────────────┬───────────────────┘
                                                         │  InvokeEndpoint (audio/wav)
@@ -133,4 +136,4 @@ $py = "$work\.venv\Scripts\python.exe"
 
 1. **Lowercase MLS targets vs. German orthography**: Restore capitalization and punctuation on MLS training transcripts (e.g., via a German truecaser/punctuator) or train on cased German speech so LoRA does not fight Whisper's pretrained capitalized German BPE vocabulary.
 2. **Narrow narrator coverage**: Expand from 16 narrators (24.8 h) to a broader multi-speaker / multi-domain set, or focus LoRA on a domain where Whisper-small is genuinely weak (e.g., noisy robotics commands, medical/engineering terminology, or regional dialects).
-3. **Live AWS execution**: Once profile `cloudft` has valid IAM access keys, run Steps 1, 3, 4, and 5 in [`docs/DEPLOY.md`](docs/DEPLOY.md) to measure live `eu-central-1` SageMaker Serverless cold-start and warm latencies and immediately tear down compute resources.
+3. **Cost check**: after a few days, compare the real charges in AWS Cost Explorer with the estimate.

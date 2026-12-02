@@ -65,7 +65,7 @@ def run_local_test(clips: list[dict], merged_dir: Path) -> dict:
             t0 = time.perf_counter()
             parsed = inference.input_fn(raw_bytes, "audio/wav")
             pred = inference.predict_fn(parsed, bundle)
-            body, _ctype = inference.output_fn(pred, "application/json")
+            body = inference.output_fn(pred, "application/json")
             e2e_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             payload = json.loads(body)
             results.append(

@@ -152,7 +152,7 @@ class TestInferenceHandlerIO:
         parsed_json = inference.input_fn(payload, content_type="application/json")
         assert abs(len(parsed_json["waveform"]) - 8000) <= 2
 
-        body, ctype = inference.output_fn({"text": "über grüße"})
-        assert ctype == "application/json"
+        body = inference.output_fn({"text": "über grüße"})
+        assert isinstance(body, str)
         assert json.loads(body)["text"] == "über grüße"
 

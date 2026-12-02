@@ -1,9 +1,10 @@
-# AWS Deployment Guide: SageMaker Serverless Inference (`eu-central-1`)
+# AWS Deployment Guide: SageMaker Serverless Inference (`eu-north-1`)
 
-> **Current Status**: **Prepared, not run on AWS (invalid credentials)**.
-> Running `deploy/deploy_serverless.py --check-only` against profile `cloudft` returned:
-> `An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation: The security token included in the request is invalid.`
-> All deployment, testing, and teardown scripts are complete, pinned to `sagemaker==2.257.7` (SDK v2), verified against the official `eu-central-1` Hugging Face CPU DLC URI, and locally verified end-to-end on CPU using `deploy/code/inference.py` + `deploy/merge_and_package.py`.
+> **Current Status**: **run live on 2026-12-02** in `eu-north-1` (Stockholm) with 3072 MB, then torn down. Results: `results/aws_endpoint_test.json`; the problems met and their fixes are in `DEVLOG.md` ("Phase 3b").
+>
+> **Two account limits to know before you start (new AWS Free-plan accounts):**
+> 1. The account is **locked to one region** by an AWS service control policy. Calls in any other region fail with `AccessDenied ... explicit deny in a service control policy`. Find your region in the console (top right) and pass it with `--region`.
+> 2. **Serverless memory is capped at 3072 MB** per endpoint (`ResourceLimitExceeded`). Use `--memory-mb 3072` (the default now) or request a higher quota in Service Quotas.
 
 ---
 
@@ -39,7 +40,7 @@ deploy/teardown.py (deletes Endpoint, EndpointConfig, Model, IAM Role; keeps S3 
    And `C:\Users\bhfpa\.aws\config`:
    ```ini
    [profile cloudft]
-   region = eu-central-1
+   region = eu-north-1
    output = json
    ```
    The `cloudft` IAM user needs permissions to create/upload to an S3 bucket, create/delete the `whisper-de-lora-sagemaker-role` IAM role and inline policy, and create/invoke/delete SageMaker models, endpoint configs, and endpoints in `eu-central-1`.
@@ -85,8 +86,8 @@ Already verified locally (`results/local_cpu_handler_test.json`): CPU model load
 ```powershell
 & $py deploy/deploy_serverless.py `
   --profile cloudft `
-  --region eu-central-1 `
-  --memory-mb 6144 `
+  --region eu-north-1 `
+  --memory-mb 3072 `
   --max-concurrency 1
 ```
 What this script creates (recorded in `D:\Cloud_FineTuning_work\aws_deployment_state.json`):
@@ -117,7 +118,7 @@ It intentionally leaves **only** the S3 bucket holding `model.tar.gz` (~1 cent/m
 
 ---
 
-## Cost Estimate (`eu-central-1`, Frankfurt)
+## Cost Estimate (rates quoted for `eu-central-1`, Frankfurt, at 6144 MB; the live run used `eu-north-1` at 3072 MB, roughly half the per-second rate)
 
 Sources:
 - Amazon SageMaker Pricing: <https://aws.amazon.com/sagemaker/pricing/>
