@@ -52,3 +52,19 @@ Chronological log of setup, design decisions, experiments, failures, and measure
 - Implemented `src/text_norm.py` (deterministic German text normalizer preserving `ä, ö, ü, ß` and Unicode NFC), `src/metrics.py` (WER + error breakdown via `jiwer`), `src/data_utils.py` (duration/transcript filtering and fixed index sampling), `src/evaluate_asr.py`, and `src/train_lora.py`.
 - Added 15 unit tests in `tests/test_core.py`; all 15 pass (`pytest -v`).
 
+## 2026-12-02 — Phase 1: Baseline Evaluation (`openai/whisper-small`)
+
+Evaluated unchanged `openai/whisper-small` (FP16, `language="german"`, `task="transcribe"`, greedy decoding, batch size 16) on both fixed test splits.
+
+### Measured Baseline Results (`results/baseline_summary.json`)
+| Test Set | Samples | Audio (h) | Normalized WER (%) | Whisper BasicNorm WER (%) | Raw WER (%) | Eval Time (s) | Peak VRAM (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| MLS German `test` (in-domain) | 500 | 2.089 | **11.80** | 11.84 | 43.91 | 90.26 | 1470.1 |
+| FLEURS `de_de` `test` (out-of-domain) | 841 | 2.948 | **9.78** | 11.74 | 14.42 | 97.60 | 1468.3 |
+
+### Key Observations
+- **Why text normalization is essential**: On MLS German, raw WER is **43.91%** while normalized WER is **11.80%** (+32.11 pp inflation). Whisper outputs cased, punctuated German (including guillemets `»...«`, commas, periods, and capitalized nouns), whereas MLS reference transcripts are lowercase without punctuation. On FLEURS (`raw_transcription` is cased and punctuated), raw WER is only +4.64 pp above normalized WER (14.42% vs. 9.78%), mainly from minor punctuation/casing differences (e.g., `Sie` vs. `sie`, `;` vs. `.`, `T-Rex` vs. `T. Rex`).
+- **Normalizer difference on FLEURS**: Our `normalize_german_text` yields 9.78% vs. 11.74% for Whisper's `BasicTextNormalizer(remove_diacritics=False)` because `normalize_german_text` replaces hyphens with spaces (treating `T-Rex` and `T. Rex` consistently as `t rex` and handling German hyphenated compounds uniformly). We use `normalize_german_text` identically for every baseline and fine-tuned run.
+- **Room for improvement on MLS**: Sample inspection reveals genuine acoustic/orthographic errors on older German audiobook vocabulary and 19th-century literary phrasing (e.g., `"epochemachende"` -> `"ebog machende"`, `"verrät"` -> `"freht"`, `"diener"` -> `"Däner"`). This gives LoRA clear room to improve on MLS while FLEURS serves as our out-of-domain canary for catastrophic forgetting.
+
+
