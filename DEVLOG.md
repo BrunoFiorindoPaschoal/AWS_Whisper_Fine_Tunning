@@ -199,3 +199,72 @@ After Experiment 1 degraded normalized WER on both test sets (baseline -> `lora_
 - **Choice**: Option 2.
 - **Reason**: Eliminates synthetic truecaser/punctuator noise and directly tests the single causal variable (human-written cased+punctuated German transcripts) using the exact same training pipeline and hyperparameters.
 - **Rejected**: Option 1 (introduces an external model's casing/punctuation errors as a confounding variable).
+
+## 2026-12-02 — Experiment 2: LoRA Fine-Tuning on Cased German Data (FLEURS `de_de`)
+
+### Data Preparation & Disjointness Verification (`results/splits/fleurs_exp2_summary.json`)
+- Added `prepare_fleurs_train`, `prepare_fleurs_validation`, and `verify_fleurs_disjointness` to [`src/prepare_data.py`](src/prepare_data.py) (with `--only-fleurs-exp2` so all Experiment 1 splits and manifests remain untouched), strictly using the cased, punctuated `raw_transcription` field (never the lowercase `transcription` field).
+- **Bug caught & Decision: Arrow-native `.select()` / `.add_column()` vs. `Dataset.from_list()`**
+  - *Problem*: Initial run of `prepare_fleurs_train` raised `MemoryError` inside `datasets.fingerprint.generate_fingerprint` because `Dataset.from_list(records)` copied all 2,987 uncompressed WAV byte blobs (~1.2 GB) into Python RAM and pickled the table via `dill`.
+  - *Options considered*: (a) Increase swap or chunk `from_list`; (b) Keep disk-backed Arrow audio via `ds_raw.select(valid_indices)` + `.add_column()` + `.cast(UNIFIED_FEATURES)`.
+  - *Choice*: Option (b).
+  - *Reason*: Zero copy of WAV bytes in Python RAM, deterministic shuffling via `valid_indices`, and identical `UNIFIED_FEATURES` schema.
+  - *Rejected*: Option (a) (fragile and slow on memory-constrained workstations).
+- **Prepared FLEURS `de_de` splits** (saved on `D:\Cloud_FineTuning_work\data\`, ID manifests in `results/splits/fleurs_train_ids.json` and `results/splits/fleurs_val_ids.json`):
+  - **`fleurs_train`**: **2,987 clips**, **9.001 h** (mean `10.85 s`, max `26.76 s`, `0` skipped), `1,462` unique sentence IDs. **Speaker metadata**: `google/fleurs` (`de_de`) does **not** provide a `speaker_id` column — only binary `gender` metadata (`gender=1`: 2,549 clips; `gender=0`: 438 clips).
+  - **`fleurs_val_300`**: **300 fixed clips** (`seed=42`, sampled from 359 valid of 363 total; 4 clips > 30 s skipped), **1.032 h** (mean `12.39 s`, max `29.76 s`), `142` unique sentence IDs, `gender=0`: 300 clips.
+  - **Verified disjointness** (`find_transcript_overlap` on raw transcripts, `normalize_german_text` transcripts, and FLEURS sentence IDs): **`0` overlap** between `fleurs_train` and `fleurs_test`, `0` between `fleurs_train` and `fleurs_val_300`, and `0` between `fleurs_val_300` and `fleurs_test`.
+
+### Training Configuration & Decisions
+- **Decision: Step budget (`max_steps=500`, `eval_steps=50`)**
+  - *Options considered*: (a) 375 steps (~2.0 epochs); (b) 500 steps (~2.68 epochs at effective batch 16 on 2,987 clips = 186.7 steps/epoch); (c) 560 steps (~3.0 epochs, not divisible by 50).
+  - *Choice*: Option (b) — `max_steps=500`, `eval_steps=50` (including step 0), keeping every other hyperparameter identical to Experiment 1's main run (`r=32, alpha=16, q_proj+v_proj, lr=1e-4, cosine, warmup_ratio=0.15, effective batch 16, fp16, leading-space label fix, seed=42`).
+  - *Reason*: Sits cleanly inside the 2–3 epoch target, aligns the final step with the 50-step evaluation cadence, and fits comfortably inside the 3-hour GPU budget (~35 min).
+  - *Rejected*: Options (a) and (c) (either under-trains relative to 2–3 epochs or leaves a non-evaluated tail).
+- **Training trajectory (`exp2_fleurs_r32_a16`, `results/exp2_fleurs_r32_a16_history.json`, `results/exp2_fleurs_r32_a16_train_summary.json`)**:
+  - Train time: **34.97 min** on RTX 2060, peak VRAM **2,931.8 MB**, trainable params **3,538,944 (1.44%)**, adapter size **13.52 MB**.
+  - Validation on `fleurs_val_300` (step -> val loss / val norm WER):
+    - Step `0` (baseline): `0.3694` / **`11.17%`**
+    - Step `50`: `0.3455` / `11.15%`
+    - Step `100`: `0.3048` / `10.98%`
+    - Step `150`: `0.2961` / `10.85%`
+    - Step `200`: `0.2931` / `10.90%`
+    - Step `250`: `0.2912` / `10.90%`
+    - Step `300`: `0.2878` / `10.92%`
+    - Step `350`: `0.2861` / `10.77%`
+    - Step `400`: `0.2853` / `10.80%`
+    - Step `450`: `0.2852` / **`10.65%`** *(best checkpoint)*
+    - Step `500`: `0.2852` / **`10.65%`**
+- **Decision: Skip `exp2_fleurs_r32_a16_lr3e-5` follow-up run**
+  - *Options considered*: (a) Run a second training job at `lr=3e-5`; (b) Keep `exp2_fleurs_r32_a16` as the sole Experiment 2 run.
+  - *Choice*: Option (b).
+  - *Reason*: `exp2_fleurs_r32_a16` beat the step-0 baseline on `fleurs_val_300` at every single evaluation checkpoint (`11.17% -> 10.65%`, `-0.52 pp`), with monotonic validation loss improvement (`0.3694 -> 0.2852`) and zero signs of instability. Per the experiment protocol, the lower-LR follow-up is only triggered if the main run fails to beat baseline on FLEURS validation.
+  - *Rejected*: Option (a) (unnecessary per stopping criterion).
+
+### Measured Test Results, Error Breakdown & Style NLL Check
+Sources: [`results/exp2_fleurs_r32_a16_summary.json`](results/exp2_fleurs_r32_a16_summary.json), [`results/exp2_fleurs_r32_a16_error_analysis.json`](results/exp2_fleurs_r32_a16_error_analysis.json), [`results/exp2_fleurs_r32_a16_style_nll_check.json`](results/exp2_fleurs_r32_a16_style_nll_check.json).
+
+| Test Set | Model | Norm WER (%) | Whisper BasicNorm (%) | Raw WER (%) | S / D / I (Norm) | Per-Sentence vs. Baseline (Better / Worse / Tied) |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| **FLEURS `de_de` test** (841, in-domain) | Baseline `whisper-small` | 9.78 | 11.74 | 14.42 | 1339 / 187 / 219 | — |
+| **FLEURS `de_de` test** (841, in-domain) | **`exp2_fleurs_r32_a16`** | **9.40** (-0.38 pp) | **11.04** (-0.70 pp) | **13.67** (-0.75 pp) | **1293 / 203 / 182** (-46 / +16 / -37) | **172 better / 126 worse / 543 tied** |
+| **MLS `test_500`** (500, out-of-domain) | Baseline `whisper-small` | **11.80** | **11.84** | 43.91 | 1595 / 271 / 241 | — |
+| **MLS `test_500`** (500, out-of-domain) | **`exp2_fleurs_r32_a16`** | 13.24 (+1.44 pp) | 13.81 (+1.97 pp) | 48.26 | 1602 / 530 / 231 (+7 / +259 / -10) | 113 better / 139 worse / 248 tied |
+
+- **Teacher-forced style NLL/word (`scripts/style_nll_check.py`, first 300 `fleurs_test` clips)**:
+  - **Base `whisper-small`**: `0.651` (cased+punctuated) vs. `1.015` (lowercase, no punctuation).
+  - **Exp 1 `lora_r8_a4` (lowercase MLS)**: `0.836` (cased) vs. `0.691` (lowercase).
+  - **Exp 2 `exp2_fleurs_r32_a16` (cased FLEURS)**: **`0.497`** (cased, `-0.154` nats/word better than base) vs. **`1.721`** (lowercase).
+
+### Analysis of Results (Including Why Out-of-Domain MLS Regressed)
+1. **Hypothesis confirmed**: Keeping training labels in Whisper's native cased+punctuated German style completely reversed the Experiment 1 failure on FLEURS. Instead of degrading FLEURS normalized WER by `+4.39 pp` (`9.78% -> 14.17%`), the identical LoRA architecture and hyperparameters improved FLEURS normalized WER to **`9.40%`** (`-0.38 pp`, `172` sentences better vs. `126` worse), reduced substitutions by `46` (`1339 -> 1293`) and insertions by `37` (`219 -> 182`), and improved cased teacher-forced NLL/word from `0.651 -> 0.497`. Even on out-of-domain MLS, `exp2_fleurs_r32_a16` (`13.24%`) outperformed both Experiment 1 adapters (`13.73%` / `13.79%`) that were trained *in-domain* on MLS!
+2. **Root cause of the `+1.44 pp` out-of-domain regression on `mls_test_500` (greedy quote-repetition loops, NOT spelling forgetting)**:
+   - Unlike Experiment 1 (where MLS substitutions jumped `+314`: `1595 -> 1909`), Experiment 2 left MLS substitutions essentially unchanged (`1595 -> 1602`, `+7`) and lowered insertions (`241 -> 231`, `-10`).
+   - Instead, **100% of the net error increase came from deletions (`271 -> 530`, `+259`)**, caused by **15 of 500 MLS utterances** (and **1 of 841 FLEURS utterances**, `fleurs_1982_447`, accounting for all `+16` FLEURS deletions) getting stuck in greedy-decoding quotation-mark repetition loops (`""""...` or `„ „ “ “...`) until `max_new_tokens=225` truncated the transcription (`0` such loops occurred in the baseline).
+   - `fleurs_train` mixes German typographic quotes (`„`: 180 clips, `“`: 165 clips) with ASCII quotes (`"`: 84 clips); under greedy decoding (`num_beams=1`, no repetition penalty or compression-ratio fallback), the adapter occasionally self-loops on literary dialogue in MLS audiobooks.
+   - Diagnostic cross-check (not used to alter official scores): excluding those 15 quote-loop utterances, the remaining 485 MLS clips score `11.66%` vs. `11.81%` baseline (`S=1573 vs. 1549`, `D=220 vs. 265`, `I=225 vs. 229`), and excluding the 1 loop clip on FLEURS yields `9.32%` vs. `9.79%`. This confirms cased LoRA preserved German orthographic knowledge cleanly and identifies decoding-time repetition handling (e.g., `no_repeat_ngram_size` or Whisper's compression-ratio fallback) as the exact fix for future inference.
+
+### Decision: Do Not Run AWS Deployment for Experiment 2
+- **Options considered**: (a) Deploy `exp2_fleurs_r32_a16` to AWS SageMaker Serverless anyway; (b) Skip AWS deployment.
+- **Choice**: Option (b).
+- **Reason**: The deployment gate requires beating the baseline on **both** test sets. Experiment 2 beat the baseline on `fleurs_test` (`9.40%` vs. `9.78%`) but did not beat the baseline on `mls_test_500` (`13.24%` vs. `11.80%`). No AWS calls were made and no cloud resources were created or modified.

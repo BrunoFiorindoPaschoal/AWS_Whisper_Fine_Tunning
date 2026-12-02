@@ -106,6 +106,25 @@ When you fine-tune a general pretrained model on one narrow dataset (19th/20th-c
 
 ---
 
+### 6b. Why the Training Text Style Matters
+
+A sequence-to-sequence ASR model like Whisper does not only learn acoustics — its decoder is also a pretrained language model with a strong prior over **orthography and formatting**. In the Whisper paper (Radford et al., 2022, arXiv:2212.04356, Section 2.1 *Data Processing*), the authors explicitly discarded all-uppercase and all-lowercase transcripts during pretraining because *"an all-uppercase or all-lowercase transcript is very unlikely to be human generated."* As a result, `openai/whisper-small` has a strong built-in preference for normally cased, punctuated German.
+
+We measure that preference directly in [`scripts/style_nll_check.py`](../scripts/style_nll_check.py), which computes teacher-forced negative log-likelihood per word (in nats, skipping Whisper's 3 prompt tokens) on the exact same 300 `fleurs_test` utterances written in two styles — native cased+punctuated (`raw_transcription`) vs. lowercase without punctuation (`normalize_german_text`):
+
+| Model | Cased + Punctuated NLL/word | Lowercase, No Punct. NLL/word | FLEURS `test` Norm WER (%) |
+| --- | ---: | ---: | ---: |
+| **Base `openai/whisper-small`** | **0.651** | 1.015 | 9.78 |
+| **Exp 1 (`lora_r8_a4`, lowercase MLS)** | 0.836 | **0.691** | 13.43 (+3.65 pp) |
+| **Exp 2 (`exp2_fleurs_r32_a16`, cased FLEURS)** | **0.497** | 1.721 | **9.40** (-0.38 pp) |
+
+The diagnostic explains both experiments cleanly:
+1. **Why Experiment 1 got worse**: Training on lowercase MLS labels spent the LoRA update pushing the decoder into an unfamiliar style. Even after adapting to lowercase (`1.015 -> 0.691`), the model remained less confident than the unchanged base model in its native cased style (`0.651`), while forgetting cased German (`0.651 -> 0.836`). Once evaluation normalization strips case and punctuation, all that remains in the WER score is the damaged spelling knowledge (phonetic substitutions jumped `1339 -> 1877` on FLEURS and `1595 -> 1909` on MLS).
+2. **Why Experiment 2 worked**: Switching only the training labels to cased, punctuated German (`google/fleurs`, `raw_transcription`) let LoRA reinforce Whisper's native style (`0.651 -> 0.497` nats/word) instead of fighting it, cutting FLEURS normalized WER from `9.78%` to **`9.40%`** and raw WER from `14.42%` to **`13.67%`**.
+3. **Practical rule of thumb**: Before fine-tuning Whisper (or any pretrained seq2seq model), always inspect your target transcripts and run a quick style-likelihood check like [`scripts/style_nll_check.py`](../scripts/style_nll_check.py). If your dataset is lowercased or stripped of punctuation, your fine-tuning budget will be wasted overwriting the decoder's formatting prior — hurting word accuracy even when cross-entropy loss drops rapidly.
+
+---
+
 ## Part 2: AWS Cloud Deployment Concepts
 
 ### 7. AWS Regions (`eu-central-1`)

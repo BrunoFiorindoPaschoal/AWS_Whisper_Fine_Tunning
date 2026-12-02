@@ -2,8 +2,18 @@
 
 import pytest
 
-from src.data_utils import is_valid_utterance, select_fixed_indices, summarize_durations
-from src.metrics import compute_sample_wer, compute_wer_metrics, format_wer_table
+from src.data_utils import (
+    find_transcript_overlap,
+    is_valid_utterance,
+    select_fixed_indices,
+    summarize_durations,
+)
+from src.metrics import (
+    compare_predictions_per_sentence,
+    compute_sample_wer,
+    compute_wer_metrics,
+    format_wer_table,
+)
 from src.text_norm import normalize_german_text
 
 
@@ -91,6 +101,17 @@ class TestWerMetrics:
         assert "12.34" in table
         assert "34.56" in table
 
+    def test_compare_predictions_per_sentence(self):
+        refs = ["ein haus", "der hund läuft", "guten tag"]
+        base_preds = ["ein baum", "der hund läuft", "guten morgen"]
+        cand_preds = ["Ein Haus.", "der katze läuft", "Guten Morgen!"]
+        res = compare_predictions_per_sentence(refs, base_preds, cand_preds)
+        assert res == {"total": 3, "better": 1, "worse": 1, "tied": 1}
+
+    def test_compare_predictions_length_mismatch_raises(self):
+        with pytest.raises(ValueError):
+            compare_predictions_per_sentence(["a"], ["a"], ["a", "b"])
+
 
 class TestDataUtils:
     def test_is_valid_utterance_bounds(self):
@@ -116,6 +137,13 @@ class TestDataUtils:
         assert stats["max_sec"] == 30.0
         assert stats["total_hours"] == pytest.approx(60.0 / 3600.0, abs=1e-3)
         assert summarize_durations([])["count"] == 0
+
+    def test_find_transcript_overlap_raw_and_normalized(self):
+        a = ["Hallo, Welt!", "Ein anderer Satz."]
+        b = ["hallo welt", "Kein Treffer."]
+        assert find_transcript_overlap(a, b, normalizer=None) == set()
+        assert find_transcript_overlap(a, b, normalizer=normalize_german_text) == {"hallo welt"}
+        assert find_transcript_overlap(["  eins  "], ["eins"], normalizer=None) == {"eins"}
 
 
 class TestInferenceHandlerIO:

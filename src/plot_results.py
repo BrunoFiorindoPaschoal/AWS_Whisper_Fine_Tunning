@@ -1,7 +1,8 @@
-"""Generate side-by-side comparison plot of Baseline vs LoRA runs across both test sets."""
+"""Generate side-by-side comparison plot of Baseline vs Exp 1 and Exp 2 LoRA runs."""
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
@@ -16,11 +17,17 @@ def _load_metric(results_dir: Path, tag: str, split: str) -> dict:
 
 
 def main() -> None:
-    results_dir = Path("results")
+    parser = argparse.ArgumentParser(description="Plot WER comparison across baseline and LoRA runs.")
+    parser.add_argument("--results-dir", type=Path, default=Path("results"))
+    parser.add_argument("--output", type=Path, default=Path("results/wer_comparison_v2.png"))
+    args = parser.parse_args()
+
+    results_dir = args.results_dir
     tags = [
         ("baseline", "Baseline\n(whisper-small)"),
-        ("lora_r32_a16", "LoRA r=32, a=16\n(1.44% params)"),
-        ("lora_r8_a4", "LoRA r=8, a=4\n(0.36% params)"),
+        ("lora_r32_a16", "Exp 1 (MLS lower)\nr=32, α=16"),
+        ("lora_r8_a4", "Exp 1 (MLS lower)\nr=8, α=4"),
+        ("exp2_fleurs_r32_a16", "Exp 2 (FLEURS cased)\nr=32, α=16"),
     ]
 
     mls_norm = [_load_metric(results_dir, t, "mls_test_500")["norm_wer_pct"] for t, _ in tags]
@@ -32,41 +39,55 @@ def main() -> None:
     x = np.arange(len(labels))
     width = 0.34
 
-    fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.5), sharey=True)
+    fig, axes = plt.subplots(1, 2, figsize=(13.2, 4.8), sharey=True)
 
     # Panel 1: Normalized WER (primary metric)
-    b1 = axes[0].bar(x - width / 2, mls_norm, width, label="MLS German test (in-domain, 500)", color="#2b6cb0")
-    b2 = axes[0].bar(x + width / 2, fleurs_norm, width, label="FLEURS de_de test (out-of-domain, 841)", color="#dd6b20")
+    b1 = axes[0].bar(x - width / 2, mls_norm, width, label="MLS German test (500 clips)", color="#2b6cb0")
+    b2 = axes[0].bar(x + width / 2, fleurs_norm, width, label="FLEURS de_de test (841 clips)", color="#dd6b20")
     axes[0].set_title("Normalized WER (%) — Primary Metric (Lower is Better)")
     axes[0].set_xticks(x)
-    axes[0].set_xticklabels(labels)
+    axes[0].set_xticklabels(labels, fontsize=8.5)
     axes[0].set_ylabel("Word Error Rate (%)")
     axes[0].grid(True, axis="y", alpha=0.3)
     axes[0].legend(loc="upper left", fontsize=8.5)
     for bar in list(b1) + list(b2):
         h = bar.get_height()
-        axes[0].annotate(f"{h:.2f}%", (bar.get_x() + bar.get_width() / 2, h),
-                         ha="center", va="bottom", fontsize=8.5, xytext=(0, 3), textcoords="offset points")
+        axes[0].annotate(
+            f"{h:.2f}%",
+            (bar.get_x() + bar.get_width() / 2, h),
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            xytext=(0, 3),
+            textcoords="offset points",
+        )
 
     # Panel 2: Raw WER (formatting impact)
     b3 = axes[1].bar(x - width / 2, mls_raw, width, label="MLS German test (lowercase refs)", color="#63b3ed")
     b4 = axes[1].bar(x + width / 2, fleurs_raw, width, label="FLEURS de_de test (cased refs)", color="#f6ad55")
     axes[1].set_title("Raw WER (%) — Without Normalization (Casing/Punctuation Effect)")
     axes[1].set_xticks(x)
-    axes[1].set_xticklabels(labels)
+    axes[1].set_xticklabels(labels, fontsize=8.5)
     axes[1].grid(True, axis="y", alpha=0.3)
     axes[1].legend(loc="upper right", fontsize=8.5)
-    axes[1].set_ylim(0, 56)
+    axes[1].set_ylim(0, 58)
     for bar in list(b3) + list(b4):
         h = bar.get_height()
-        axes[1].annotate(f"{h:.1f}%", (bar.get_x() + bar.get_width() / 2, h),
-                         ha="center", va="bottom", fontsize=8.5, xytext=(0, 3), textcoords="offset points")
+        axes[1].annotate(
+            f"{h:.1f}%",
+            (bar.get_x() + bar.get_width() / 2, h),
+            ha="center",
+            va="bottom",
+            fontsize=8.0,
+            xytext=(0, 3),
+            textcoords="offset points",
+        )
 
     plt.tight_layout()
-    out_path = results_dir / "wer_comparison.png"
-    fig.savefig(out_path, dpi=150)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(args.output, dpi=150)
     plt.close(fig)
-    print(f"Saved comparison plot -> {out_path}")
+    print(f"Saved comparison plot -> {args.output}")
 
 
 if __name__ == "__main__":
