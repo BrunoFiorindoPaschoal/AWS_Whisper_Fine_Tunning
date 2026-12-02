@@ -1,0 +1,34 @@
+{
+  "mls_train": {
+    "count": 6000,
+    "total_hours": 24.79,
+    "mean_sec": 14.87,
+    "max_sec": 20.0,
+    "skipped_invalid": 0,
+    "unique_speakers": 16
+  },
+  "mls_val": {
+    "count": 300,
+    "total_hours": 1.228,
+    "mean_sec": 14.73,
+    "max_sec": 20.0,
+    "skipped_invalid": 0,
+    "unique_speakers": 30
+  },
+  "mls_test": {
+    "count": 500,
+    "total_hours": 2.089,
+    "mean_sec": 15.04,
+    "max_sec": 20.0,
+    "skipped_invalid": 0,
+    "unique_speakers": 30
+  },
+  "fleurs_test": {
+    "count": 841,
+    "total_hours": 2.948,
+    "mean_sec": 12.62,
+    "max_sec": 30.0,
+    "skipped_invalid": 21,
+    "unique_speakers": null
+  }
+}
