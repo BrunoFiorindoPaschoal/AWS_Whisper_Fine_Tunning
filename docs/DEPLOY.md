@@ -31,13 +31,13 @@ deploy/teardown.py (deletes Endpoint, EndpointConfig, Model, IAM Role; keeps S3 
 ## Prerequisites
 
 1. **Python environment** on `D:\Cloud_FineTuning_work\.venv` (with `boto3==1.44.17`, `sagemaker==2.257.7`, `awscli==1.46.3` already installed).
-2. **AWS IAM User** with valid access keys for profile `cloudft` in `C:\Users\bhfpa\.aws\credentials` (never commit this file!):
+2. **AWS IAM User** with valid access keys for profile `cloudft` in `%USERPROFILE%\.aws\credentials` (never commit this file!):
    ```ini
    [cloudft]
    aws_access_key_id = YOUR_ACCESS_KEY_ID
    aws_secret_access_key = YOUR_SECRET_ACCESS_KEY
    ```
-   And `C:\Users\bhfpa\.aws\config`:
+   And `%USERPROFILE%\.aws\config`:
    ```ini
    [profile cloudft]
    region = eu-north-1

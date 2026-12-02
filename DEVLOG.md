@@ -9,7 +9,7 @@ Chronological log of setup, design decisions, experiments, failures, and measure
 - **Python**: 3.12.10 (global interpreter)
 - **GPU**: NVIDIA GeForce RTX 2060, 6144 MiB VRAM, driver 595.79 (Turing architecture — supports FP16, no native BF16)
 - **Storage**:
-  - `C:\`: 9.98 GB free — reserved strictly for this lightweight Git repository (`C:\Users\bhfpa\Desktop\Bruno\Cloud_FineTuning`).
+  - `C:\`: 9.98 GB free — reserved strictly for this lightweight Git repository (this repository).
   - `D:\`: 556.42 GB free — all heavy artifacts (`.venv`, Hugging Face cache, pip cache, downloaded datasets, training checkpoints, merged model, logs) go under `D:\Cloud_FineTuning_work`.
 
 ### Decision: Split Code Repository (C:) and Working Artifacts (D:)

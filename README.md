@@ -5,6 +5,11 @@ An end-to-end machine learning engineering and cloud deployment portfolio projec
 2. **AWS SageMaker Serverless Inference** deployment (`eu-north-1`, CPU 3072 MB, max concurrency 1, pay-per-request, least-privilege IAM role, S3 model artifact storage, and automated teardown), verified locally on CPU and live on AWS.
 3. **Beginner-friendly technical documentation**: [`docs/LEARNING_NOTES.md`](docs/LEARNING_NOTES.md), [`docs/DEPLOY.md`](docs/DEPLOY.md), and [`DEVLOG.md`](DEVLOG.md).
 
+**At a glance**
+- Fine-tuning on lowercase, unpunctuated audiobook transcripts made Whisper *worse* (FLEURS WER 9.78 % → 13.4–14.2 %). A likelihood test traced it to the label style: Whisper's decoder prefers normally written German, and forcing lowercase output cost it its spelling knowledge.
+- Retraining with cased, punctuated labels (FLEURS, 9 h) gave a small gain on that domain (9.78 % → 9.31 %) and roughly a tie on unseen audiobooks (11.80 % → 11.68 %), once a repetition guard was used for both models. Single training run.
+- The fine-tuned model was deployed on SageMaker Serverless (cold start 20.8 s, warm ≈ 5.8 s per clip on CPU), tested, and torn down by script.
+
 ---
 
 ## Results Summary (All Measured Values)
@@ -155,6 +160,13 @@ $py = "$work\.venv\Scripts\python.exe"
 
 ## Limits & Recommended Next Steps
 
-1. **Lowercase MLS targets vs. German orthography**: Restore capitalization and punctuation on MLS training transcripts (e.g., via a German truecaser/punctuator) or train on cased German speech so LoRA does not fight Whisper's pretrained capitalized German BPE vocabulary.
+1. **One training seed**: Experiment 2 was trained once. Repeat it with 2–3 seeds to see how much of the 0.47 pp FLEURS gain is noise, then try a larger cased German set (e.g. VoxPopuli `raw_text`).
 2. **Narrow narrator coverage**: Expand from 16 narrators (24.8 h) to a broader multi-speaker / multi-domain set, or focus LoRA on a domain where Whisper-small is genuinely weak (e.g., noisy robotics commands, medical/engineering terminology, or regional dialects).
 3. **Cost check**: after a few days, compare the real charges in AWS Cost Explorer with the estimate.
+
+## Data, Model and License
+
+- Code in this repository: MIT License (see [`LICENSE`](LICENSE)).
+- Base model: [`openai/whisper-small`](https://huggingface.co/openai/whisper-small), MIT License.
+- [Multilingual LibriSpeech](https://huggingface.co/datasets/facebook/multilingual_librispeech) (German) and [FLEURS](https://huggingface.co/datasets/google/fleurs) (`de_de`): CC BY 4.0. The prediction CSVs in `results/` contain reference transcripts from these datasets, redistributed under that license. No audio is included.
+- Heavy artifacts (datasets, checkpoints, merged model) are not in the repository; the scripts recreate them. Default paths point to `D:\Cloud_FineTuning_work` and can be overridden with each script's command-line options.
