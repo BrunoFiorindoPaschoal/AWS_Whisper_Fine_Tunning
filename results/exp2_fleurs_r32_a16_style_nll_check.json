@@ -1,0 +1,14 @@
+{
+  "base_model": "openai/whisper-small",
+  "adapter_path": "D:\\Cloud_FineTuning_work\\checkpoints\\exp2_fleurs_r32_a16\\best_adapter",
+  "dataset_path": "D:\\Cloud_FineTuning_work\\data\\fleurs_test",
+  "num_samples": 300,
+  "base_nll_per_word": {
+    "cased": 0.651,
+    "lower": 1.015
+  },
+  "adapter_nll_per_word": {
+    "cased": 0.497,
+    "lower": 1.721
+  }
+}

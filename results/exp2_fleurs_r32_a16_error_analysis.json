@@ -1,0 +1,60 @@
+{
+  "fleurs_test": {
+    "per_sentence_vs_baseline": {
+      "total": 841,
+      "better": 172,
+      "worse": 126,
+      "tied": 543
+    },
+    "baseline": {
+      "norm_wer_pct": 9.78,
+      "substitutions": 1339,
+      "deletions": 187,
+      "insertions": 219,
+      "hits": 16317,
+      "num_reference_words": 17843
+    },
+    "exp2_fleurs_r32_a16": {
+      "norm_wer_pct": 9.4,
+      "substitutions": 1293,
+      "deletions": 203,
+      "insertions": 182,
+      "hits": 16347,
+      "num_reference_words": 17843
+    },
+    "delta_s_d_i": {
+      "substitutions": -46,
+      "deletions": 16,
+      "insertions": -37
+    }
+  },
+  "mls_test_500": {
+    "per_sentence_vs_baseline": {
+      "total": 500,
+      "better": 113,
+      "worse": 139,
+      "tied": 248
+    },
+    "baseline": {
+      "norm_wer_pct": 11.8,
+      "substitutions": 1595,
+      "deletions": 271,
+      "insertions": 241,
+      "hits": 15984,
+      "num_reference_words": 17850
+    },
+    "exp2_fleurs_r32_a16": {
+      "norm_wer_pct": 13.24,
+      "substitutions": 1602,
+      "deletions": 530,
+      "insertions": 231,
+      "hits": 15718,
+      "num_reference_words": 17850
+    },
+    "delta_s_d_i": {
+      "substitutions": 7,
+      "deletions": 259,
+      "insertions": -10
+    }
+  }
+}
