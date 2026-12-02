@@ -21,6 +21,10 @@ from scipy.signal import resample_poly
 from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
 TARGET_SR = 16000
+GUARD_TEMPERATURES: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+GUARD_COMPRESSION_RATIO_THRESHOLD: float = 1.35
+GUARD_LOGPROB_THRESHOLD: float = -1.0
+GUARD_SEED: int = 42
 
 
 def _decode_audio_bytes(raw_bytes: bytes) -> tuple[np.ndarray, float]:
@@ -102,13 +106,20 @@ def predict_fn(data: dict[str, Any], model_bundle: dict[str, Any]) -> dict[str, 
     )
     input_features = inputs.input_features.to(device=device, dtype=dtype)
 
+    torch.manual_seed(GUARD_SEED)
+    if str(device).startswith("cuda"):
+        torch.cuda.manual_seed_all(GUARD_SEED)
+
     generated_ids = model.generate(
         input_features,
         language=data["language"],
         task=data["task"],
         max_new_tokens=225,
         num_beams=1,
-        do_sample=False,
+        temperature=GUARD_TEMPERATURES,
+        compression_ratio_threshold=GUARD_COMPRESSION_RATIO_THRESHOLD,
+        logprob_threshold=GUARD_LOGPROB_THRESHOLD,
+        return_timestamps=False,
     )
     text = processor.tokenizer.batch_decode(generated_ids, skip_special_tokens=True)[0].strip()
     inference_ms = round((time.perf_counter() - t0) * 1000.0, 1)

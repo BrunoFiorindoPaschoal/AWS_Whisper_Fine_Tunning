@@ -186,6 +186,65 @@ class TestInferenceHandlerIO:
         assert isinstance(body, str)
         assert json.loads(body)["text"] == "über grüße"
 
+    def test_predict_fn_uses_guard_settings(self):
+        import sys
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        import numpy as np
+        import torch
+
+        code_dir = str(Path("deploy/code").resolve())
+        if code_dir not in sys.path:
+            sys.path.insert(0, code_dir)
+        import inference  # type: ignore
+
+        captured: dict = {}
+
+        class DummyModel:
+            def generate(self, input_features, **kwargs):
+                captured["shape"] = tuple(input_features.shape)
+                captured["kwargs"] = kwargs
+                return torch.tensor([[1, 2, 3]])
+
+        class DummyFeatureExtractor:
+            def __call__(self, waveform, sampling_rate, return_tensors):
+                return SimpleNamespace(input_features=torch.zeros((1, 80, 3000)))
+
+        class DummyTokenizer:
+            def batch_decode(self, ids, skip_special_tokens=True):
+                return ["  Hallo Welt! "]
+
+        bundle = {
+            "model": DummyModel(),
+            "processor": SimpleNamespace(
+                feature_extractor=DummyFeatureExtractor(),
+                tokenizer=DummyTokenizer(),
+            ),
+            "device": "cpu",
+            "dtype": torch.float32,
+        }
+        result = inference.predict_fn(
+            {
+                "waveform": np.zeros(16000, dtype=np.float32),
+                "duration_sec": 1.0,
+                "language": "german",
+                "task": "transcribe",
+            },
+            bundle,
+        )
+        assert result["text"] == "Hallo Welt!"
+        kw = captured["kwargs"]
+        assert kw["language"] == "german"
+        assert kw["task"] == "transcribe"
+        assert kw["max_new_tokens"] == 225
+        assert kw["num_beams"] == 1
+        assert kw["temperature"] == (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+        assert kw["compression_ratio_threshold"] == 1.35
+        assert kw["logprob_threshold"] == -1.0
+        assert kw["return_timestamps"] is False
+        assert "do_sample" not in kw
+
 
 class TestQuoteLoopAndGuardHelpers:
     def test_quote_repetition_loop_detection(self):
