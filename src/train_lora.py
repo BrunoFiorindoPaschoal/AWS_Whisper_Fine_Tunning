@@ -54,11 +54,12 @@ class DataCollatorSpeechSeq2SeqWithPadding:
             return_tensors="pt",
         )
 
-        # Tokenize transcripts with German + transcribe prompt tokens
+        # Tokenize transcripts with German + transcribe prompt tokens.
+        # Prepend a leading space so the first word uses Whisper's native 'Ġ' BPE form.
         label_features = [
             {
                 "input_ids": self.processor.tokenizer(
-                    f["transcript"],
+                    " " + f["transcript"].lstrip(),
                     truncation=True,
                     max_length=self.max_label_length,
                 ).input_ids
@@ -134,22 +135,22 @@ def main() -> None:
     parser.add_argument("--results-dir", type=Path, default=Path("results"))
     parser.add_argument("--run-name", type=str, required=True)
     parser.add_argument("--lora-r", type=int, default=32)
-    parser.add_argument("--lora-alpha", type=int, default=32)
+    parser.add_argument("--lora-alpha", type=int, default=16)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
     parser.add_argument(
         "--target-modules",
         type=str,
-        default="q_proj,v_proj,k_proj,out_proj",
+        default="q_proj,v_proj",
         help="Comma-separated linear projection module names",
     )
-    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--eval-batch-size", type=int, default=16)
     parser.add_argument("--grad-accum", type=int, default=2)
     parser.add_argument("--max-steps", type=int, default=750)
     parser.add_argument("--eval-steps", type=int, default=150)
-    parser.add_argument("--warmup-ratio", type=float, default=0.1)
+    parser.add_argument("--warmup-ratio", type=float, default=0.15)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--no-grad-ckpt", action="store_true")
     parser.add_argument("--no-generate-eval", action="store_true")
@@ -190,7 +191,6 @@ def main() -> None:
     model.generation_config.language = "german"
     model.generation_config.task = "transcribe"
     model.generation_config.forced_decoder_ids = None
-    model.generation_config.suppress_tokens = []
     model.generation_config.use_cache = True
 
     if not args.no_grad_ckpt:
