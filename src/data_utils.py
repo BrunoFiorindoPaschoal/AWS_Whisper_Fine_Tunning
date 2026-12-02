@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 
 def is_valid_utterance(
@@ -56,3 +56,15 @@ def summarize_durations(durations_sec: Sequence[float]) -> dict[str, Any]:
         "mean_sec": round(total_sec / len(durations_sec), 2),
         "max_sec": round(max(durations_sec), 2),
     }
+
+
+def find_transcript_overlap(
+    texts_a: Sequence[str],
+    texts_b: Sequence[str],
+    normalizer: Callable[[str], str] | None = None,
+) -> set[str]:
+    """Return transcripts shared between two splits (exact stripped or normalized)."""
+    proc = normalizer if normalizer is not None else (lambda s: s.strip())
+    set_a = {proc(t) for t in texts_a if proc(t)}
+    set_b = {proc(t) for t in texts_b if proc(t)}
+    return set_a & set_b

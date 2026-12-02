@@ -1,0 +1,42 @@
+{
+  "splits": {
+    "fleurs_train": {
+      "count": 2987,
+      "total_hours": 9.001,
+      "mean_sec": 10.85,
+      "max_sec": 26.76,
+      "skipped_invalid": 0,
+      "unique_speakers": null,
+      "speaker_info_available": false,
+      "unique_sentence_ids": 1462,
+      "gender_counts": {
+        "1": 2549,
+        "0": 438
+      }
+    },
+    "fleurs_val": {
+      "count": 300,
+      "total_hours": 1.032,
+      "mean_sec": 12.39,
+      "max_sec": 29.76,
+      "skipped_invalid": 4,
+      "unique_speakers": null,
+      "speaker_info_available": false,
+      "unique_sentence_ids": 142,
+      "gender_counts": {
+        "0": 300
+      }
+    }
+  },
+  "disjointness": {
+    "train_vs_test_raw_overlap": 0,
+    "train_vs_test_norm_overlap": 0,
+    "train_vs_test_sentence_id_overlap": 0,
+    "train_vs_val_raw_overlap": 0,
+    "train_vs_val_norm_overlap": 0,
+    "train_vs_val_sentence_id_overlap": 0,
+    "val_vs_test_raw_overlap": 0,
+    "val_vs_test_norm_overlap": 0,
+    "val_vs_test_sentence_id_overlap": 0
+  }
+}

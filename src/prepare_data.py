@@ -16,9 +16,15 @@ import os
 import random
 from pathlib import Path
 
-from datasets import Audio, Dataset, Features, Value, load_dataset
+from datasets import Audio, Dataset, Features, Value, load_dataset, load_from_disk
 
-from src.data_utils import is_valid_utterance, select_fixed_indices, summarize_durations
+from src.data_utils import (
+    find_transcript_overlap,
+    is_valid_utterance,
+    select_fixed_indices,
+    summarize_durations,
+)
+from src.text_norm import normalize_german_text
 
 DEFAULT_WORK_DATA_DIR = Path(r"D:\Cloud_FineTuning_work\data")
 DEFAULT_SPLITS_DIR = Path("results/splits")
@@ -253,6 +259,221 @@ def prepare_fleurs_test(
     return manifest
 
 
+def prepare_fleurs_train(
+    out_dir: Path,
+    splits_dir: Path,
+    seed: int = 42,
+) -> dict:
+    """Prepare cased+punctuated Google FLEURS German train split using raw_transcription."""
+    print("[FLEURS de_de train] Loading split (raw_transcription only)...")
+    ds_raw = load_dataset("google/fleurs", "de_de", split="train", trust_remote_code=True)
+    ds_raw = ds_raw.cast_column("audio", Audio(decode=False))
+
+    has_speaker_col = "speaker_id" in ds_raw.column_names
+    raw_ids = ds_raw["id"]
+    raw_samples = ds_raw["num_samples"]
+    raw_texts = ds_raw["raw_transcription"]
+    raw_genders = ds_raw["gender"] if "gender" in ds_raw.column_names else ["unknown"] * len(ds_raw)
+    raw_speakers = ds_raw["speaker_id"] if has_speaker_col else ["unknown"] * len(ds_raw)
+
+    valid_indices: list[int] = []
+    skipped = 0
+    for idx in range(len(ds_raw)):
+        dur = float(raw_samples[idx]) / 16000.0
+        # Strictly use raw_transcription (cased, punctuated); never use lowercase transcription
+        text = raw_texts[idx] or ""
+        if is_valid_utterance(dur, text):
+            valid_indices.append(idx)
+        else:
+            skipped += 1
+
+    # Shuffle deterministically so training minibatches mix sentences and speakers
+    rng = random.Random(seed)
+    rng.shuffle(valid_indices)
+
+    ids: list[str] = []
+    transcripts: list[str] = []
+    durations: list[float] = []
+    speakers: list[str] = []
+    sentence_ids: set[int] = set()
+    gender_counts: dict[str, int] = {}
+
+    for idx in valid_indices:
+        ids.append(f"fleurs_{raw_ids[idx]}_{idx}")
+        transcripts.append((raw_texts[idx] or "").strip())
+        durations.append(float(raw_samples[idx]) / 16000.0)
+        speakers.append(str(raw_speakers[idx]) if has_speaker_col else "unknown")
+        sentence_ids.add(int(raw_ids[idx]))
+        g_key = str(raw_genders[idx])
+        gender_counts[g_key] = gender_counts.get(g_key, 0) + 1
+
+    # Build disk-backed Arrow dataset without copying WAV bytes into Python lists
+    drop_cols = [c for c in ds_raw.column_names if c != "audio"]
+    ds_out = ds_raw.select(valid_indices).remove_columns(drop_cols)
+    ds_out = ds_out.add_column("id", ids)
+    ds_out = ds_out.add_column("transcript", transcripts)
+    ds_out = ds_out.add_column("duration_sec", durations)
+    ds_out = ds_out.add_column("speaker_id", speakers)
+    ds_out = ds_out.select_columns(["id", "audio", "transcript", "duration_sec", "speaker_id"])
+    ds_out = ds_out.cast(UNIFIED_FEATURES)
+
+    save_path = out_dir / "fleurs_train"
+    ds_out.save_to_disk(str(save_path))
+
+    stats = summarize_durations(durations)
+    manifest = {
+        "dataset": "google/fleurs",
+        "config": "de_de",
+        "split": "train",
+        "seed": seed,
+        "total_split_size": len(ds_raw),
+        "skipped_invalid": skipped,
+        "reference_field": "raw_transcription",
+        "speaker_info_available": has_speaker_col,
+        "speaker_info_note": (
+            "Dataset provides speaker_id"
+            if has_speaker_col
+            else "FLEURS de_de provides no speaker_id column (only binary gender metadata)"
+        ),
+        "unique_speakers": None,
+        "unique_sentence_ids": len(sentence_ids),
+        "gender_counts": gender_counts,
+        "duration_stats": stats,
+        "sample_ids": ids,
+    }
+    _save_manifest(splits_dir / "fleurs_train_ids.json", manifest)
+    print(
+        f"[FLEURS de_de train] Saved {len(ids)} clips ({stats['total_hours']} h, "
+        f"{len(sentence_ids)} unique sentences, skipped={skipped}, "
+        f"speaker_id_available={has_speaker_col}, gender_counts={gender_counts}) -> {save_path}"
+    )
+    return manifest
+
+
+def prepare_fleurs_validation(
+    out_dir: Path,
+    splits_dir: Path,
+    target_samples: int = 300,
+    seed: int = 42,
+) -> dict:
+    """Prepare a fixed cased+punctuated Google FLEURS German validation subset."""
+    print("[FLEURS de_de validation] Loading split (raw_transcription only)...")
+    ds_raw = load_dataset("google/fleurs", "de_de", split="validation", trust_remote_code=True)
+    ds_raw = ds_raw.cast_column("audio", Audio(decode=False))
+
+    has_speaker_col = "speaker_id" in ds_raw.column_names
+    raw_ids = ds_raw["id"]
+    raw_samples = ds_raw["num_samples"]
+    raw_texts = ds_raw["raw_transcription"]
+    raw_genders = ds_raw["gender"] if "gender" in ds_raw.column_names else ["unknown"] * len(ds_raw)
+    raw_speakers = ds_raw["speaker_id"] if has_speaker_col else ["unknown"] * len(ds_raw)
+
+    valid_indices: list[int] = []
+    skipped = 0
+    for idx in range(len(ds_raw)):
+        dur = float(raw_samples[idx]) / 16000.0
+        text = raw_texts[idx] or ""
+        if is_valid_utterance(dur, text):
+            valid_indices.append(idx)
+        else:
+            skipped += 1
+
+    chosen_positions = select_fixed_indices(len(valid_indices), target_samples, seed=seed)
+    chosen_indices = [valid_indices[p] for p in chosen_positions]
+
+    ids: list[str] = []
+    transcripts: list[str] = []
+    durations: list[float] = []
+    speakers: list[str] = []
+    sentence_ids: set[int] = set()
+    gender_counts: dict[str, int] = {}
+
+    for idx in chosen_indices:
+        ids.append(f"fleurs_{raw_ids[idx]}_{idx}")
+        transcripts.append((raw_texts[idx] or "").strip())
+        durations.append(float(raw_samples[idx]) / 16000.0)
+        speakers.append(str(raw_speakers[idx]) if has_speaker_col else "unknown")
+        sentence_ids.add(int(raw_ids[idx]))
+        g_key = str(raw_genders[idx])
+        gender_counts[g_key] = gender_counts.get(g_key, 0) + 1
+
+    drop_cols = [c for c in ds_raw.column_names if c != "audio"]
+    ds_out = ds_raw.select(chosen_indices).remove_columns(drop_cols)
+    ds_out = ds_out.add_column("id", ids)
+    ds_out = ds_out.add_column("transcript", transcripts)
+    ds_out = ds_out.add_column("duration_sec", durations)
+    ds_out = ds_out.add_column("speaker_id", speakers)
+    ds_out = ds_out.select_columns(["id", "audio", "transcript", "duration_sec", "speaker_id"])
+    ds_out = ds_out.cast(UNIFIED_FEATURES)
+
+    save_path = out_dir / "fleurs_val_300"
+    ds_out.save_to_disk(str(save_path))
+
+    stats = summarize_durations(durations)
+    manifest = {
+        "dataset": "google/fleurs",
+        "config": "de_de",
+        "split": "validation",
+        "seed": seed,
+        "total_split_size": len(ds_raw),
+        "valid_pool_size": len(valid_indices),
+        "skipped_invalid": skipped,
+        "reference_field": "raw_transcription",
+        "speaker_info_available": has_speaker_col,
+        "speaker_info_note": (
+            "Dataset provides speaker_id"
+            if has_speaker_col
+            else "FLEURS de_de provides no speaker_id column (only binary gender metadata)"
+        ),
+        "unique_speakers": None,
+        "unique_sentence_ids": len(sentence_ids),
+        "gender_counts": gender_counts,
+        "duration_stats": stats,
+        "sample_ids": ids,
+    }
+    _save_manifest(splits_dir / "fleurs_val_ids.json", manifest)
+    print(
+        f"[FLEURS de_de validation] Saved {len(ids)} clips ({stats['total_hours']} h, "
+        f"{len(sentence_ids)} unique sentences, skipped={skipped}, "
+        f"speaker_id_available={has_speaker_col}, gender_counts={gender_counts}) -> {save_path}"
+    )
+    return manifest
+
+
+def verify_fleurs_disjointness(out_dir: Path) -> dict:
+    """Verify transcript and sentence-ID disjointness across FLEURS train, val, and test."""
+    train_ds = load_from_disk(str(out_dir / "fleurs_train"))
+    val_ds = load_from_disk(str(out_dir / "fleurs_val_300"))
+    test_ds = load_from_disk(str(out_dir / "fleurs_test"))
+
+    def _sent_ids(ds) -> set[str]:
+        return {str(uid).split("_")[1] for uid in ds["id"]}
+
+    train_txt = list(train_ds["transcript"])
+    val_txt = list(val_ds["transcript"])
+    test_txt = list(test_ds["transcript"])
+
+    report = {
+        "train_vs_test_raw_overlap": len(find_transcript_overlap(train_txt, test_txt, normalizer=None)),
+        "train_vs_test_norm_overlap": len(
+            find_transcript_overlap(train_txt, test_txt, normalizer=normalize_german_text)
+        ),
+        "train_vs_test_sentence_id_overlap": len(_sent_ids(train_ds) & _sent_ids(test_ds)),
+        "train_vs_val_raw_overlap": len(find_transcript_overlap(train_txt, val_txt, normalizer=None)),
+        "train_vs_val_norm_overlap": len(
+            find_transcript_overlap(train_txt, val_txt, normalizer=normalize_german_text)
+        ),
+        "train_vs_val_sentence_id_overlap": len(_sent_ids(train_ds) & _sent_ids(val_ds)),
+        "val_vs_test_raw_overlap": len(find_transcript_overlap(val_txt, test_txt, normalizer=None)),
+        "val_vs_test_norm_overlap": len(
+            find_transcript_overlap(val_txt, test_txt, normalizer=normalize_german_text)
+        ),
+        "val_vs_test_sentence_id_overlap": len(_sent_ids(val_ds) & _sent_ids(test_ds)),
+    }
+    print("[FLEURS disjointness check]", json.dumps(report, indent=2))
+    return report
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Prepare fixed German ASR splits.")
     parser.add_argument("--work-data-dir", type=Path, default=DEFAULT_WORK_DATA_DIR)
@@ -261,12 +482,53 @@ def main() -> None:
     parser.add_argument("--per-shard", type=int, default=300)
     parser.add_argument("--val-samples", type=int, default=300)
     parser.add_argument("--mls-test-samples", type=int, default=500)
+    parser.add_argument("--fleurs-val-samples", type=int, default=300)
+    parser.add_argument(
+        "--only-fleurs-exp2",
+        action="store_true",
+        help="Prepare only FLEURS de_de train and validation splits (without touching Exp 1 splits).",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     args.work_data_dir.mkdir(parents=True, exist_ok=True)
     args.splits_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.only_fleurs_exp2:
+        fleurs_summary = {
+            "fleurs_train": prepare_fleurs_train(
+                args.work_data_dir, args.splits_dir, seed=args.seed
+            ),
+            "fleurs_val": prepare_fleurs_validation(
+                args.work_data_dir,
+                args.splits_dir,
+                target_samples=args.fleurs_val_samples,
+                seed=args.seed,
+            ),
+        }
+        disjoint = verify_fleurs_disjointness(args.work_data_dir)
+        overview = {
+            "splits": {
+                k: {
+                    "count": v["duration_stats"]["count"],
+                    "total_hours": v["duration_stats"]["total_hours"],
+                    "mean_sec": v["duration_stats"]["mean_sec"],
+                    "max_sec": v["duration_stats"]["max_sec"],
+                    "skipped_invalid": v["skipped_invalid"],
+                    "unique_speakers": v.get("unique_speakers"),
+                    "speaker_info_available": v.get("speaker_info_available"),
+                    "unique_sentence_ids": v.get("unique_sentence_ids"),
+                    "gender_counts": v.get("gender_counts"),
+                }
+                for k, v in fleurs_summary.items()
+            },
+            "disjointness": disjoint,
+        }
+        _save_manifest(args.splits_dir / "fleurs_exp2_summary.json", overview)
+        print("\n=== Experiment 2 FLEURS Split Summary ===")
+        print(json.dumps(overview, indent=2))
+        return
 
     summary = {
         "mls_train": prepare_mls_train(

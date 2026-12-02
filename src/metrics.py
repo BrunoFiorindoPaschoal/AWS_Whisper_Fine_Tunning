@@ -87,6 +87,37 @@ def compute_sample_wer(
     return float(jiwer.wer(r, p))
 
 
+def compare_predictions_per_sentence(
+    references: Sequence[str],
+    baseline_predictions: Sequence[str],
+    candidate_predictions: Sequence[str],
+    normalizer: Callable[[str], str] | None = normalize_german_text,
+) -> dict[str, int]:
+    """Count sentences where candidate WER is lower (better), higher (worse), or tied vs baseline."""
+    if not (len(references) == len(baseline_predictions) == len(candidate_predictions)):
+        raise ValueError(
+            "Length mismatch among references, baseline_predictions, and candidate_predictions"
+        )
+    better = 0
+    worse = 0
+    tied = 0
+    for ref, base_pred, cand_pred in zip(references, baseline_predictions, candidate_predictions):
+        base_wer = compute_sample_wer(ref, base_pred, normalizer=normalizer)
+        cand_wer = compute_sample_wer(ref, cand_pred, normalizer=normalizer)
+        if cand_wer < base_wer - 1e-12:
+            better += 1
+        elif cand_wer > base_wer + 1e-12:
+            worse += 1
+        else:
+            tied += 1
+    return {
+        "total": len(references),
+        "better": better,
+        "worse": worse,
+        "tied": tied,
+    }
+
+
 def format_wer_table(rows: Iterable[dict]) -> str:
     """Render a compact Markdown summary table from metric rows."""
     header = "| Model | Test Set | Normalized WER (%) | Raw WER (%) | Samples |"
