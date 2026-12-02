@@ -1,0 +1,32 @@
+{
+  "run_name": "lora_r32_a16",
+  "base_model": "openai/whisper-small",
+  "lora_r": 32,
+  "lora_alpha": 16,
+  "lora_scaling": 0.5,
+  "lora_dropout": 0.05,
+  "target_modules": [
+    "q_proj",
+    "v_proj"
+  ],
+  "learning_rate": 0.0001,
+  "effective_batch_size": 16,
+  "max_steps": 750,
+  "seed": 42,
+  "train_samples": 6000,
+  "val_samples": 300,
+  "base_params": 241734912,
+  "trainable_params": 3538944,
+  "total_params_with_lora": 245273856,
+  "trainable_pct": 1.4429,
+  "adapter_weights_mb": 13.52,
+  "base_model_fp32_mb": 922.15,
+  "base_model_fp16_mb": 461.07,
+  "train_time_sec": 2674.5,
+  "train_time_min": 44.58,
+  "peak_vram_mb": 2931.8,
+  "final_train_loss": 0.373,
+  "best_metric": 11.97,
+  "best_checkpoint": "D:\\Cloud_FineTuning_work\\checkpoints\\lora_r32_a16\\checkpoint-150",
+  "best_adapter_dir": "D:\\Cloud_FineTuning_work\\checkpoints\\lora_r32_a16\\best_adapter"
+}
