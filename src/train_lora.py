@@ -142,7 +142,8 @@ def main() -> None:
         default="q_proj,v_proj,k_proj,out_proj",
         help="Comma-separated linear projection module names",
     )
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--eval-batch-size", type=int, default=16)
     parser.add_argument("--grad-accum", type=int, default=2)
@@ -169,6 +170,18 @@ def main() -> None:
     processor = WhisperProcessor.from_pretrained(
         args.base_model, language="german", task="transcribe"
     )
+    # Explicitly refresh WhisperTokenizerFast post-processor so <|de|><|transcribe|> are emitted
+    processor.tokenizer.set_prefix_tokens(
+        language="german", task="transcribe", predict_timestamps=False
+    )
+    sample_tokens = processor.tokenizer.convert_ids_to_tokens(
+        processor.tokenizer("hallo welt").input_ids[:4]
+    )
+    assert "<|de|>" in sample_tokens and "<|transcribe|>" in sample_tokens, (
+        f"Expected German transcribe prefix tokens, got {sample_tokens}"
+    )
+    print(f"Verified label prefix tokens: {sample_tokens}")
+
     model = WhisperForConditionalGeneration.from_pretrained(args.base_model)
 
     # Configure German transcription generation prompt explicitly
@@ -178,6 +191,7 @@ def main() -> None:
     model.generation_config.task = "transcribe"
     model.generation_config.forced_decoder_ids = None
     model.generation_config.suppress_tokens = []
+    model.generation_config.use_cache = True
 
     if not args.no_grad_ckpt:
         model.gradient_checkpointing_enable(
@@ -238,6 +252,8 @@ def main() -> None:
         per_device_eval_batch_size=args.eval_batch_size,
         gradient_accumulation_steps=args.grad_accum,
         learning_rate=args.lr,
+        weight_decay=args.weight_decay,
+        max_grad_norm=1.0,
         warmup_ratio=args.warmup_ratio,
         lr_scheduler_type="cosine",
         max_steps=args.max_steps,
@@ -270,6 +286,11 @@ def main() -> None:
         processing_class=processor.feature_extractor,
     )
 
+    # Record step-0 validation metrics before any gradient update for clean curves
+    step0_metrics = trainer.evaluate()
+    step0_entry = {"step": 0, **step0_metrics}
+    print(f"Step-0 validation metrics: {step0_entry}")
+
     t0 = time.perf_counter()
     train_result = trainer.train()
     train_time_sec = time.perf_counter() - t0
@@ -292,7 +313,7 @@ def main() -> None:
     base_fp32_mb = round(base_params * 4 / (1024**2), 2)
     base_fp16_mb = round(base_params * 2 / (1024**2), 2)
 
-    history = trainer.state.log_history
+    history = [step0_entry] + list(trainer.state.log_history)
     history_path = args.results_dir / f"{args.run_name}_history.json"
     history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
 
