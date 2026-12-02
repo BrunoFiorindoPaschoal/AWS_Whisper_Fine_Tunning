@@ -10,9 +10,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import time
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pandas as pd
 import torch
 from datasets import Audio, load_from_disk
@@ -21,10 +24,88 @@ from tqdm import tqdm
 from transformers import WhisperForConditionalGeneration, WhisperProcessor
 from transformers.models.whisper.english_normalizer import BasicTextNormalizer
 
-from src.metrics import compute_sample_wer, compute_wer_metrics
+from src.metrics import (
+    compute_sample_wer,
+    compute_wer_metrics,
+    count_quote_repetition_loops,
+    has_quote_repetition_loop,
+)
 from src.text_norm import normalize_german_text
 
 DEFAULT_BASE_MODEL = "openai/whisper-small"
+GUARD_TEMPERATURES: tuple[float, ...] = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+GUARD_COMPRESSION_RATIO_THRESHOLD: float = 1.35
+GUARD_LOGPROB_THRESHOLD: float = -1.0
+DEFAULT_SEED: int = 42
+
+
+class FallbackTracker:
+    """Track per-item temperature fallback state across a batched Whisper.generate call.
+
+    Mirrors transformers' `WhisperGenerationMixin.generate_with_fallback` batch-reduction
+    order: round 0 evaluates indices `[0, ..., batch_size - 1]` at `temperatures[0]`,
+    and each subsequent round evaluates only the surviving items that needed fallback
+    in the same relative order.
+    """
+
+    def __init__(self, batch_size: int, temperatures: tuple[float, ...]) -> None:
+        if batch_size < 0:
+            raise ValueError(f"batch_size must be >= 0, got {batch_size}")
+        if not temperatures:
+            raise ValueError("temperatures must be non-empty")
+        self.batch_size = batch_size
+        self.temperatures = tuple(float(t) for t in temperatures)
+        self.active_indices: list[int] = list(range(batch_size))
+        self.next_active_indices: list[int] = []
+        self.fallback_triggered: list[bool] = [False] * batch_size
+        self.final_temperature: list[float] = [self.temperatures[0]] * batch_size
+        self.num_retries: list[int] = [0] * batch_size
+        self._round_idx = 0
+
+    def record(self, index: int, temperature: float, needs_fallback: bool) -> None:
+        if index == 0 and self.next_active_indices:
+            self.active_indices = self.next_active_indices
+            self.next_active_indices = []
+            self._round_idx += 1
+        orig_idx = self.active_indices[index]
+        self.final_temperature[orig_idx] = float(temperature)
+        if self._round_idx > 0:
+            self.num_retries[orig_idx] = self._round_idx
+        if needs_fallback and self._round_idx < len(self.temperatures) - 1:
+            self.fallback_triggered[orig_idx] = True
+            self.next_active_indices.append(orig_idx)
+
+
+def build_generate_kwargs(
+    *,
+    max_new_tokens: int = 225,
+    language: str = "german",
+    task: str = "transcribe",
+    repetition_guard: bool = False,
+    temperatures: tuple[float, ...] = GUARD_TEMPERATURES,
+    compression_ratio_threshold: float = GUARD_COMPRESSION_RATIO_THRESHOLD,
+    logprob_threshold: float = GUARD_LOGPROB_THRESHOLD,
+) -> dict[str, Any]:
+    """Build Whisper `model.generate` keyword arguments for greedy or guarded decoding."""
+    base: dict[str, Any] = {
+        "language": language,
+        "task": task,
+        "max_new_tokens": max_new_tokens,
+        "num_beams": 1,
+    }
+    if not repetition_guard:
+        base["do_sample"] = False
+        return base
+
+    base.update(
+        {
+            "temperature": tuple(float(t) for t in temperatures),
+            "compression_ratio_threshold": float(compression_ratio_threshold),
+            "logprob_threshold": float(logprob_threshold),
+            "return_timestamps": False,
+        }
+    )
+    return base
 
 
 def load_whisper_model(
@@ -77,15 +158,40 @@ def evaluate_dataset(
     device: str,
     dtype: torch.dtype,
     max_new_tokens: int = 225,
+    repetition_guard: bool = False,
+    temperatures: tuple[float, ...] = GUARD_TEMPERATURES,
+    compression_ratio_threshold: float = GUARD_COMPRESSION_RATIO_THRESHOLD,
+    logprob_threshold: float = GUARD_LOGPROB_THRESHOLD,
+    seed: int = DEFAULT_SEED,
 ) -> tuple[dict, pd.DataFrame]:
     """Run batched transcription on a saved HF dataset and compute WER metrics."""
     ds = load_from_disk(str(dataset_path))
     ds = ds.cast_column("audio", Audio(sampling_rate=16000, decode=True))
 
+    if repetition_guard:
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        if device.startswith("cuda"):
+            torch.cuda.manual_seed_all(seed)
+
+    generate_kwargs = build_generate_kwargs(
+        max_new_tokens=max_new_tokens,
+        language="german",
+        task="transcribe",
+        repetition_guard=repetition_guard,
+        temperatures=temperatures,
+        compression_ratio_threshold=compression_ratio_threshold,
+        logprob_threshold=logprob_threshold,
+    )
+
     ids: list[str] = []
     durations: list[float] = []
     references: list[str] = []
     predictions: list[str] = []
+    fallback_triggered_list: list[bool] = []
+    final_temperature_list: list[float] = []
+    num_fallback_retries_list: list[int] = []
 
     if device.startswith("cuda"):
         torch.cuda.reset_peak_memory_stats()
@@ -104,21 +210,56 @@ def evaluate_dataset(
         )
         input_features = inputs.input_features.to(device=device, dtype=dtype)
 
-        generated_ids = model.generate(
-            input_features,
-            language="german",
-            task="transcribe",
-            max_new_tokens=max_new_tokens,
-            num_beams=1,
-            do_sample=False,
-        )
+        if repetition_guard:
+            tracker = FallbackTracker(len(batch), temperatures)
+            orig_need_fallback = model._need_fallback
+
+            def _tracked_need_fallback(
+                seek_sequence,
+                seek_outputs,
+                index,
+                logits_processor,
+                generation_config,
+                vocab_size,
+                temperature,
+            ):
+                needs_fb, should_skip = orig_need_fallback(
+                    seek_sequence,
+                    seek_outputs,
+                    index,
+                    logits_processor,
+                    generation_config,
+                    vocab_size,
+                    temperature,
+                )
+                tracker.record(index=index, temperature=temperature, needs_fallback=bool(needs_fb))
+                return needs_fb, should_skip
+
+            model._need_fallback = _tracked_need_fallback
+            try:
+                generated_ids = model.generate(input_features, **generate_kwargs)
+            finally:
+                model._need_fallback = orig_need_fallback
+
+            batch_fb = tracker.fallback_triggered
+            batch_temp = tracker.final_temperature
+            batch_retries = tracker.num_retries
+        else:
+            generated_ids = model.generate(input_features, **generate_kwargs)
+            batch_fb = [False] * len(batch)
+            batch_temp = [0.0] * len(batch)
+            batch_retries = [0] * len(batch)
+
         decoded = processor.tokenizer.batch_decode(generated_ids, skip_special_tokens=True)
 
-        for ex, pred in zip(batch, decoded):
+        for ex, pred, fb, temp, retries in zip(batch, decoded, batch_fb, batch_temp, batch_retries):
             ids.append(str(ex["id"]))
             durations.append(float(ex["duration_sec"]))
             references.append(str(ex["transcript"]))
             predictions.append(pred.strip())
+            fallback_triggered_list.append(bool(fb))
+            final_temperature_list.append(float(temp))
+            num_fallback_retries_list.append(int(retries))
 
     elapsed_sec = time.perf_counter() - t0
     peak_vram_mb = (
@@ -132,9 +273,24 @@ def evaluate_dataset(
     whisper_norm_res = compute_wer_metrics(references, predictions, normalizer=whisper_norm)
 
     total_audio_sec = sum(durations)
-    summary = {
+    fallback_count = sum(1 for x in fallback_triggered_list if x)
+    quote_loop_count = count_quote_repetition_loops(predictions)
+
+    summary: dict[str, Any] = {
         "dataset": dataset_name,
         "dataset_path": str(dataset_path),
+        "decoding_mode": "temperature_fallback_guard" if repetition_guard else "greedy",
+        "repetition_guard": bool(repetition_guard),
+        "guard_config": (
+            {
+                "temperatures": list(temperatures),
+                "compression_ratio_threshold": float(compression_ratio_threshold),
+                "logprob_threshold": float(logprob_threshold),
+                "seed": int(seed),
+            }
+            if repetition_guard
+            else None
+        ),
         "num_samples": norm_res.num_samples,
         "skipped_empty_refs": norm_res.skipped_empty_refs,
         "total_audio_hours": round(total_audio_sec / 3600.0, 3),
@@ -150,10 +306,21 @@ def evaluate_dataset(
         "whisper_basic_norm_wer_pct": round(whisper_norm_res.wer_percent, 2),
         "raw_wer": round(raw_res.wer, 6),
         "raw_wer_pct": round(raw_res.wer_percent, 2),
+        "fallback_count": fallback_count,
+        "fallback_rate_pct": round(100.0 * fallback_count / max(len(fallback_triggered_list), 1), 2),
+        "quote_loop_count": quote_loop_count,
     }
 
     rows = []
-    for uid, dur, ref, pred in zip(ids, durations, references, predictions):
+    for uid, dur, ref, pred, fb, temp, retries in zip(
+        ids,
+        durations,
+        references,
+        predictions,
+        fallback_triggered_list,
+        final_temperature_list,
+        num_fallback_retries_list,
+    ):
         rows.append(
             {
                 "id": uid,
@@ -163,6 +330,10 @@ def evaluate_dataset(
                 "norm_reference": normalize_german_text(ref),
                 "norm_prediction": normalize_german_text(pred),
                 "sample_wer": round(compute_sample_wer(ref, pred), 4),
+                "fallback_triggered": fb,
+                "final_temperature": temp,
+                "num_fallback_retries": retries,
+                "has_quote_loop": has_quote_repetition_loop(pred),
             }
         )
     df = pd.DataFrame(rows)
@@ -183,6 +354,33 @@ def main() -> None:
         default=["mls_test_500", "fleurs_test"],
         help="Dataset folder names inside --datasets-dir",
     )
+    parser.add_argument(
+        "--repetition-guard",
+        action="store_true",
+        help=(
+            "Enable Whisper's temperature fallback hallucination guard "
+            "(temperatures=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0), compression_ratio_threshold, logprob_threshold). "
+            "Default is off (pure greedy decoding)."
+        ),
+    )
+    parser.add_argument(
+        "--compression-ratio-threshold",
+        type=float,
+        default=GUARD_COMPRESSION_RATIO_THRESHOLD,
+        help="Token-based zlib compression ratio threshold for fallback (transformers recommended: 1.35).",
+    )
+    parser.add_argument(
+        "--logprob-threshold",
+        type=float,
+        default=GUARD_LOGPROB_THRESHOLD,
+        help="Average log-probability threshold for fallback (transformers recommended: -1.0).",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help="Random seed for reproducible sampled temperature fallbacks.",
+    )
     args = parser.parse_args()
 
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -190,7 +388,12 @@ def main() -> None:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.float16 if device == "cuda" else torch.float32
-    print(f"Evaluating tag='{args.tag}' on {device} ({dtype}), adapter={args.adapter_path}")
+    mode_label = (
+        f"guard(cr={args.compression_ratio_threshold}, lp={args.logprob_threshold}, seed={args.seed})"
+        if args.repetition_guard
+        else "greedy"
+    )
+    print(f"Evaluating tag='{args.tag}' [{mode_label}] on {device} ({dtype}), adapter={args.adapter_path}")
 
     model, processor, param_info = load_whisper_model(
         base_model=args.base_model,
@@ -210,6 +413,10 @@ def main() -> None:
             batch_size=args.batch_size,
             device=device,
             dtype=dtype,
+            repetition_guard=args.repetition_guard,
+            compression_ratio_threshold=args.compression_ratio_threshold,
+            logprob_threshold=args.logprob_threshold,
+            seed=args.seed,
         )
         summary["tag"] = args.tag
         summary.update(param_info)
@@ -225,6 +432,8 @@ def main() -> None:
             f"Norm WER: {summary['norm_wer_pct']:.2f}% | "
             f"Whisper BasicNorm WER: {summary['whisper_basic_norm_wer_pct']:.2f}% | "
             f"Raw WER: {summary['raw_wer_pct']:.2f}% | "
+            f"Fallbacks: {summary['fallback_count']}/{summary['num_samples']} | "
+            f"Quote loops: {summary['quote_loop_count']} | "
             f"Time: {summary['eval_time_sec']}s | Peak VRAM: {summary['peak_vram_mb']} MB"
         )
         print("  Sample predictions:")

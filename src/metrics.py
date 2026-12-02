@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Callable, Iterable, Sequence
 
 import jiwer
 
 from src.text_norm import normalize_german_text
+
+# Matches 6 or more repeated quote characters (optionally separated by whitespace),
+# covering ASCII quotes, German typographic quotes („ “ ”), guillemets (» «), and single quotes.
+QUOTE_LOOP_PATTERN = re.compile(r'(?:["\u201e\u201c\u201d\u00bb\u00ab\'\u2018\u2019]\s*){6,}')
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,16 @@ def compare_predictions_per_sentence(
         "worse": worse,
         "tied": tied,
     }
+
+
+def has_quote_repetition_loop(text: str) -> bool:
+    """Return True if text contains 6 or more repeated quote characters."""
+    return bool(QUOTE_LOOP_PATTERN.search(text or ""))
+
+
+def count_quote_repetition_loops(predictions: Sequence[str]) -> int:
+    """Count predictions that contain a quotation-mark repetition loop."""
+    return sum(1 for pred in predictions if has_quote_repetition_loop(pred))
 
 
 def format_wer_table(rows: Iterable[dict]) -> str:

@@ -12,7 +12,9 @@ from src.metrics import (
     compare_predictions_per_sentence,
     compute_sample_wer,
     compute_wer_metrics,
+    count_quote_repetition_loops,
     format_wer_table,
+    has_quote_repetition_loop,
 )
 from src.text_norm import normalize_german_text
 
@@ -183,4 +185,70 @@ class TestInferenceHandlerIO:
         body = inference.output_fn({"text": "über grüße"})
         assert isinstance(body, str)
         assert json.loads(body)["text"] == "über grüße"
+
+
+class TestQuoteLoopAndGuardHelpers:
+    def test_quote_repetition_loop_detection(self):
+        assert has_quote_repetition_loop('„Hallo“, sagte er.') is False
+        assert has_quote_repetition_loop('"""""') is False
+        assert has_quote_repetition_loop('""""""') is True
+        assert has_quote_repetition_loop('„Am Morgen „ „ „ „ „ “ “ “') is True
+        assert has_quote_repetition_loop('„Ich bereue nichts““““““““') is True
+        assert count_quote_repetition_loops(["normaler Satz", '""""""', '„ „ „ “ “ “']) == 2
+
+    def test_fallback_tracker_batch_reduction(self):
+        from src.evaluate_asr import FallbackTracker
+
+        temps = (0.0, 0.2, 0.4, 0.6)
+        tracker = FallbackTracker(batch_size=4, temperatures=temps)
+        # Round 0 (t=0.0): items 1 and 3 need fallback
+        tracker.record(0, 0.0, False)
+        tracker.record(1, 0.0, True)
+        tracker.record(2, 0.0, False)
+        tracker.record(3, 0.0, True)
+        # Round 1 (t=0.2): reduced batch [orig 1, orig 3]; orig 1 recovers, orig 3 still needs fallback
+        tracker.record(0, 0.2, False)
+        tracker.record(1, 0.2, True)
+        # Round 2 (t=0.4): reduced batch [orig 3]; recovers
+        tracker.record(0, 0.4, False)
+
+        assert tracker.fallback_triggered == [False, True, False, True]
+        assert tracker.final_temperature == [0.0, 0.2, 0.0, 0.4]
+        assert tracker.num_retries == [0, 1, 0, 2]
+
+    def test_fallback_tracker_exhausts_all_temperatures(self):
+        from src.evaluate_asr import FallbackTracker
+
+        temps = (0.0, 0.2, 0.4)
+        tracker = FallbackTracker(batch_size=1, temperatures=temps)
+        tracker.record(0, 0.0, True)
+        tracker.record(0, 0.2, True)
+        tracker.record(0, 0.4, True)
+
+        assert tracker.fallback_triggered == [True]
+        assert tracker.final_temperature == [0.4]
+        assert tracker.num_retries == [2]
+
+    def test_build_generate_kwargs_greedy_vs_guard(self):
+        from src.evaluate_asr import (
+            GUARD_COMPRESSION_RATIO_THRESHOLD,
+            GUARD_LOGPROB_THRESHOLD,
+            GUARD_TEMPERATURES,
+            build_generate_kwargs,
+        )
+
+        greedy = build_generate_kwargs(repetition_guard=False)
+        assert greedy["do_sample"] is False
+        assert greedy["num_beams"] == 1
+        assert "temperature" not in greedy
+        assert "compression_ratio_threshold" not in greedy
+
+        guarded = build_generate_kwargs(repetition_guard=True)
+        assert "do_sample" not in guarded
+        assert guarded["num_beams"] == 1
+        assert guarded["temperature"] == GUARD_TEMPERATURES
+        assert guarded["compression_ratio_threshold"] == GUARD_COMPRESSION_RATIO_THRESHOLD
+        assert guarded["logprob_threshold"] == GUARD_LOGPROB_THRESHOLD
+        assert guarded["return_timestamps"] is False
+
 
